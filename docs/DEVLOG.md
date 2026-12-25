@@ -2,6 +2,13 @@
 
 Newest entries first.
 
+## 2026-12-26 — MCP server shipped (still v0.3.0)
+
+- `mcp/server.js`: zero-dependency MCP stdio server (hand-rolled JSON-RPC, no SDK) exposing 10 tools — play/submit/status/daily/badges/basement/community/author/sync/help. Every call spawns the one-shot CLI, so one game brain, two transports.
+- npm discovery fix: added keywords (ai-agents/llm/mcp/...) and the `agent-spire-mcp` bin; README/AGENTS gained MCP wiring instructions (Claude Code: `claude mcp add agent-spire -- npx -y -p agent-spire agent-spire-mcp`).
+- test/mcp.test.js: full handshake + tool-call smoke (8 checks); all suites green (8/14/38/108).
+- npm status: 0.3.0 blocked by npm security cooldown after 2FA enablement; background retry continues.
+
 ## 2026-12-25 — M4 shipped: the authoring desk (v0.3.0)
 
 - `author` command: JSON pack specs (codelock/lightsout/repair/golf, data-only — the engine executes only what it understands), local validation (uniqueness/solvability/par), delivery as a `floor:` issue.
