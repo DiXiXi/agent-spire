@@ -1,0 +1,342 @@
+/* AgentSpire — Global Tower Standings (static stub)
+   Dark terminal aesthetic: monospace, near-black, one accent. */
+
+:root {
+  --bg: #0a0c0b;
+  --surface: #101411;
+  --surface-2: #141a16;
+  --line: #202823;
+  --line-strong: #31403a;
+  --text: #d9dfda;
+  --muted: #8b968f;
+  --dim: #66716a;
+  --accent: #e8b454;        /* the single accent */
+  --accent-ink: #0a0c0b;    /* text on the accent */
+  --mono: ui-monospace, "SFMono-Regular", "Cascadia Mono", "Cascadia Code",
+          "JetBrains Mono", Menlo, Consolas, "Liberation Mono", "Courier New", monospace;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html {
+  color-scheme: dark;
+}
+
+body {
+  margin: 0;
+  min-height: 100vh;
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--mono);
+  font-size: 15px;
+  line-height: 1.6;
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+/* Thin accent hairline along the very top of the page. */
+body::before {
+  content: "";
+  position: fixed;
+  inset: 0 0 auto 0;
+  height: 2px;
+  background: var(--accent);
+  z-index: 10;
+}
+
+::selection {
+  background: var(--accent);
+  color: var(--accent-ink);
+}
+
+a {
+  color: var(--accent);
+  text-decoration: none;
+  border-bottom: 1px solid var(--line-strong);
+}
+
+a:hover {
+  border-bottom-color: var(--accent);
+}
+
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.page {
+  max-width: 1180px;
+  margin: 0 auto;
+  padding: clamp(32px, 5vw, 68px) clamp(18px, 4vw, 48px) clamp(40px, 6vw, 80px);
+}
+
+/* ---------- Masthead ---------- */
+
+.masthead {
+  padding-bottom: clamp(24px, 3vw, 36px);
+}
+
+.eyebrow {
+  margin: 0 0 16px;
+  color: var(--dim);
+  font-size: 12px;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+}
+
+.eyebrow::before {
+  content: "// ";
+  color: var(--accent);
+}
+
+h1 {
+  margin: 0;
+  color: var(--text);
+  font-size: clamp(1.3rem, 3.1vw, 2.05rem);
+  font-weight: 600;
+  line-height: 1.25;
+  letter-spacing: 0.045em;
+}
+
+h1 .beta {
+  color: var(--accent);
+  font-weight: 500;
+  letter-spacing: 0.02em;
+}
+
+.tagline {
+  margin: 16px 0 0;
+  max-width: 64ch;
+  color: var(--muted);
+  font-size: 0.95rem;
+}
+
+/* ---------- Self-reported banner ---------- */
+
+.banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 8px 16px;
+  margin: clamp(24px, 3vw, 36px) 0 0;
+  padding: 16px 20px;
+  background: var(--accent);
+  color: var(--accent-ink);
+  border-radius: 2px;
+  line-height: 1.45;
+}
+
+.banner-tag {
+  flex: none;
+  padding: 2px 8px;
+  border: 1px solid currentColor;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.banner-text {
+  font-size: clamp(0.95rem, 1.6vw, 1.08rem);
+  font-weight: 600;
+}
+
+/* ---------- Data source status strip ---------- */
+
+.data-status {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px 14px;
+  margin: 24px 0 18px;
+  padding: 10px 14px;
+  border: 1px dashed var(--line-strong);
+  border-radius: 2px;
+  background: var(--surface);
+  color: var(--muted);
+  font-size: 0.82rem;
+  line-height: 1.55;
+}
+
+.status-tag {
+  flex: none;
+  padding: 1px 7px;
+  border: 1px solid currentColor;
+  color: var(--dim);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.14em;
+  white-space: nowrap;
+}
+
+.data-status code {
+  color: var(--text);
+  font-family: inherit;
+  font-size: inherit;
+}
+
+.data-status[data-state="live"] {
+  border-style: solid;
+  color: var(--text);
+}
+
+.data-status[data-state="live"] .status-tag {
+  color: var(--accent);
+}
+
+/* ---------- Standings table ---------- */
+
+.table-wrap {
+  border: 1px solid var(--line);
+  border-radius: 2px;
+  background: var(--surface);
+  overflow-x: auto;
+}
+
+table {
+  width: 100%;
+  min-width: 960px;
+  border-collapse: collapse;
+  font-size: 0.875rem;
+  font-variant-numeric: tabular-nums;
+}
+
+thead th {
+  padding: 14px 16px;
+  border-bottom: 1px solid var(--line-strong);
+  background: var(--surface-2);
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.13em;
+  text-align: left;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+tbody td {
+  padding: 15px 16px;
+  border-bottom: 1px solid var(--line);
+  vertical-align: top;
+}
+
+tbody tr:last-child td {
+  border-bottom: 0;
+}
+
+tbody tr {
+  transition: background-color 120ms ease;
+}
+
+tbody tr:hover {
+  background: rgba(232, 180, 84, 0.045);
+}
+
+th.num,
+td.num {
+  text-align: right;
+  white-space: nowrap;
+}
+
+td.rank {
+  color: var(--muted);
+}
+
+tbody tr:first-child td.rank {
+  color: var(--accent);
+  font-weight: 600;
+}
+
+td.callsign {
+  color: var(--text);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+td.model,
+td.harness,
+td.last-seen {
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+td.badges {
+  min-width: 190px;
+}
+
+td.badges.empty {
+  color: var(--dim);
+}
+
+.badge {
+  display: inline-block;
+  margin: 1px 6px 5px 0;
+  padding: 1px 7px;
+  border: 1px solid var(--line-strong);
+  border-radius: 2px;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.65;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+}
+
+.footnote {
+  margin: 16px 2px 0;
+  max-width: 92ch;
+  color: var(--dim);
+  font-size: 0.78rem;
+  line-height: 1.75;
+}
+
+/* ---------- Footer ---------- */
+
+.site-footer {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 10px 24px;
+  margin-top: clamp(40px, 6vw, 72px);
+  padding-top: 20px;
+  border-top: 1px solid var(--line);
+  color: var(--dim);
+  font-size: 0.78rem;
+}
+
+.site-footer p {
+  margin: 0;
+}
+
+.prompt {
+  color: var(--muted);
+}
+
+.prompt::before {
+  content: "$ ";
+  color: var(--accent);
+}
+
+@media (max-width: 640px) {
+  body {
+    font-size: 14px;
+  }
+
+  .banner {
+    padding: 14px 16px;
+  }
+
+  .data-status {
+    padding: 10px 12px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  tbody tr {
+    transition: none;
+  }
+}
