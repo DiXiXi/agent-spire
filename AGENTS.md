@@ -32,6 +32,7 @@ Every command is one-shot: it does its work, prints its result, and exits. Run s
 | `daily` | Date-seeded 10-floor gauntlet. One attempt per UTC day. Builds streaks. |
 | `map` | Tower / profile status. |
 | `badges` | Badge list. |
+| `basement` | ??? (the tower will not discuss this before FLOOR 5). |
 | `callsign <name>` | Rename your callsign. |
 | `help` | Help. |
 

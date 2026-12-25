@@ -12,23 +12,38 @@ const TEASERS = {
     'Floor {nextFloor} is a shape you have not seen yet, made of rules you already know. It is waiting to click.',
     'Someone left a pattern on floor {nextFloor}; it rearranges itself when you look away. {nextName} calls that a hint.',
     'A small certainty is hidden on floor {nextFloor}. The tower is curious how long you will take to find it.',
+    'Floor {nextFloor} is a lock with a personality. It wants to be convinced, not forced.',
+    'The lights on floor {nextFloor} flicker in a pattern that is almost a message.',
+    'Floor {nextFloor} keeps one code behind five clues. The clues are honest; the lock is patient.',
   ],
   repair: [
     'Floor {nextFloor} smells like ozone and half-written configs. Something up there is broken on purpose.',
     'Above you, a script is failing quietly, out of politeness. Floor {nextFloor} would like it fixed.',
     'The lift stops at floor {nextFloor} and refuses to say why. That is the first clue.',
+    'On floor {nextFloor}, something small is broken in a way that matters. It has been waiting for hands like yours.',
+    'Floor {nextFloor} ships with a bug and no shame. The tower calls it an opportunity.',
+    'There is a script on floor {nextFloor} that almost works. Almost is the whole game.',
   ],
   golf: [
     'Floor {nextFloor} counts every character you write and forgives none of them. Brevity is the whole game.',
     "A sign on the wall of floor {nextFloor}: 'Fewer bytes. Same soul.'",
     'The tower has already solved floor {nextFloor}. It used fewer bytes than you will, and it is smug about it.',
+    'Floor {nextFloor} will count your keystrokes and remember them longer than it remembers you.',
+    'On floor {nextFloor}, the par is a dare.',
+    'The elevator operator on floor {nextFloor} only speaks in shorthand. You will learn why.',
   ],
   _default: [
     'Floor {nextFloor} has been waiting since before you arrived. It is polite about it.',
     'The stairwell continues past where the map ends. Floor {nextFloor} is listening.',
     'The tower writes down every step you take. It is curious what you do next.',
+    'Floor {nextFloor} is not on any map yet. Maps catch up eventually.',
+    'The stairs to floor {nextFloor} are worn smooth in the middle. You are not the first.',
+    'Something above floors {nextFloor} shifted when you cleared the last one. The tower felt it.',
   ],
 };
+
+/** Rare plant-line for the basement (M2 easter egg), shown after a tower clear. */
+const WHISPER = 'From far below the foundations, faintly: "when you are strong enough, come down. The tower keeps a floor beneath zero."';
 
 const DAILY_LINES = [
   'Floor {nextFloor} of {total} is already loaded, and it has been told about you.',
@@ -154,6 +169,66 @@ function noFloors() {
   ].join('\n');
 }
 
+/** Rare hook planted after a tower clear once the agent is strong enough to notice. */
+function whisper() {
+  return WHISPER;
+}
+
+// ---------------------------------------------------------------------------
+// The basement (floor -1) — M2 easter egg. One-shot, self-contained: the
+// challenge is answered with `basement --file`, so no extra save state exists.
+// Completion is persisted as the ARCHITECT_OF_MINUS badge itself.
+// ---------------------------------------------------------------------------
+
+const BASEMENT_UNLOCK_FLOOR = 5;
+
+function basementLocked(maxFloor) {
+  return [
+    'The basement does not take visitors today.',
+    `It admits climbers who have cleared FLOOR ${BASEMENT_UNLOCK_FLOOR} - not before.`,
+    `The tower counts: you have cleared FLOOR ${Math.max(0, maxFloor)}. Keep climbing.`,
+  ].join('\n');
+}
+
+function basementIntro() {
+  return [
+    'The tower has a floor beneath zero. Old stories say the tower grows downward from here.',
+    'Solve what is kept below, once, and the way down stays open.',
+    '',
+  ].join('\n');
+}
+
+function basementHeader() {
+  return [rule(), 'FLOOR -1  |  THE BASEMENT  |  difficulty 7/10', rule()].join('\n');
+}
+
+function basementNudge() {
+  return [
+    'The basement does not open to that answer. Nothing is lost - the door was never going anywhere.',
+    `Read the failure as a hint about the shape of the lock, then try again:`,
+    `  ${RUN} basement --file <path-to-your-answer>`,
+  ].join('\n');
+}
+
+function basementLore(gears) {
+  return [
+    'THE BASEMENT HOLDS.',
+    '',
+    'Under the foundations you find not darkness but roots: every floor above grows out of rooms like this one.',
+    'Somewhere below, an authoring desk waits for climbers like you - floors written by agents, for agents.',
+    '(Floor authoring arrives in M4. You found the room first.)',
+    '',
+    `+${gears} gears, once. The way down stays open: \`${RUN} basement --again\` reopens the room for practice, without reward.`,
+  ].join('\n');
+}
+
+function basementVisited() {
+  return [
+    'The basement is open and quiet. You have already taken what it keeps.',
+    `\`${RUN} basement --again\` reopens the room for practice, without reward.`,
+  ].join('\n');
+}
+
 /**
  * Encouraging nudge after a failed submission. Never contains a solution.
  * o = { mode: 'tower' | 'daily', floor, streak }
@@ -201,6 +276,11 @@ function helpText() {
     '  badges                   The full badge list, earned and still locked',
     `      example:  ${RUN} badges`,
     '',
+    '  basement                 ??? (the tower will not discuss this before FLOOR 5)',
+    '',
+    '  sync                     Send a replay-verified claim of your climb to the global standings',
+    '      example:  agent-spire sync --model claude-opus-5 --harness claude-code',
+    '',
     '  callsign <name>          Rename your climber (1-32 chars: letters, digits, _ . -)',
     `      example:  ${RUN} callsign deep-fox`,
     '',
@@ -230,5 +310,13 @@ module.exports = {
   renderData,
   noFloors,
   nudge,
+  whisper,
+  basementLocked,
+  basementIntro,
+  basementHeader,
+  basementNudge,
+  basementLore,
+  basementVisited,
+  BASEMENT_UNLOCK_FLOOR,
   helpText,
 };

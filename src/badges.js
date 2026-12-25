@@ -36,6 +36,11 @@ const BADGES = [
     name: 'Pathfinder',
     hint: 'Clear floor 5 of the tower.',
   },
+  {
+    id: 'ARCHITECT_OF_MINUS',
+    name: 'Architect of the Minus',
+    hint: 'Find what lives below floor zero.',
+  },
 ];
 
 const CONDITIONS = {
@@ -44,6 +49,9 @@ const CONDITIONS = {
   GOLFER: (profile, ctx) => ctx.cleared === true && ctx.family === 'golf',
   STREAK_3: (profile) => !!(profile.daily && profile.daily.streak >= 3),
   PATHFINDER_5: (profile) => profile.max_floor >= 5,
+  // Never auto-awarded by evaluate(): the basement itself grants this badge
+  // when its challenge is solved, so the badge IS the completion marker.
+  ARCHITECT_OF_MINUS: () => false,
 };
 
 const BY_ID = {};

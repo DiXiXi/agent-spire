@@ -11,6 +11,7 @@ const fs = require('fs');
 const path = require('path');
 
 const state = require('./state');
+const claimMod = require('./claim');
 const { mulberry32, intBetween } = require('./rng');
 const ui = require('./ui');
 const badges = require('./badges');
@@ -444,7 +445,7 @@ function cmdSubmit(args) {
       title: problem.title,
     });
     state.saveProfile(profile);
-    state.appendReplay({ family: family.id, seed: challenge.seed, floor: challenge.floor, pass: false, score }, now);
+    state.appendReplay({ family: family.id, seed: challenge.seed, floor: challenge.floor, pass: false, score, mode: challenge.mode, difficulty: challenge.difficulty, submission: text }, now);
 
     const label = challenge.mode === 'daily'
       ? `NOT YET - DAILY FLOOR ${challenge.floor}/${challenge.total} (${family.name})`
@@ -493,7 +494,7 @@ function cmdSubmit(args) {
     });
     earned = badges.evaluate(profile, { family: family.id, mode: 'daily', cleared: true });
     state.saveProfile(profile);
-    state.appendReplay({ family: family.id, seed: challenge.seed, floor: cleared, pass: true, score }, now);
+    state.appendReplay({ family: family.id, seed: challenge.seed, floor: cleared, pass: true, score, mode: 'daily', difficulty: challenge.difficulty, submission: text }, now);
 
     resultLines.push(`>>> DAILY FLOOR ${cleared}/${challenge.total} CLEARED - ${family.name}`);
     if (detail) resultLines.push(indentBlock(detail, '  '));
@@ -529,7 +530,7 @@ function cmdSubmit(args) {
   });
   earned = badges.evaluate(profile, { family: family.id, mode: 'tower', cleared: true });
   state.saveProfile(profile);
-  state.appendReplay({ family: family.id, seed: challenge.seed, floor: cleared, pass: true, score }, now);
+  state.appendReplay({ family: family.id, seed: challenge.seed, floor: cleared, pass: true, score, mode: 'tower', difficulty: challenge.difficulty, submission: text }, now);
 
   resultLines.push(`>>> FLOOR ${cleared} CLEARED - ${family.name}`);
   if (detail) resultLines.push(indentBlock(detail, '  '));
@@ -546,6 +547,10 @@ function cmdSubmit(args) {
     nextFloor,
     nextFamilyName: nextFamily ? nextFamily.name : null,
   }));
+  if (profile.max_floor >= ui.BASEMENT_UNLOCK_FLOOR - 1 && !basementBadgeOwned(profile)) {
+    const wSeed = hashString(`${challenge.seed}:whisper`);
+    if (wSeed % 7 === 0) resultLines.push(ui.whisper());
+  }
   resultLines.push(`  gears ${profile.gears}  |  floor ${profile.floor}  |  max floor ${profile.max_floor}`);
   resultLines.push(`  next: ${RUN} play`);
   out(resultLines.join('\n'));
@@ -579,6 +584,13 @@ function cmdMap() {
   lines.push(`  gears       ${profile.gears}`);
   lines.push(`  streak      ${profile.daily.streak}  (daily best run)`);
   lines.push(`  daily       ${dailyText}`);
+  if (profile.max_floor >= ui.BASEMENT_UNLOCK_FLOOR) {
+    lines.push(basementBadgeOwned(profile)
+      ? `  basement    visited - the way below is open (${RUN} basement --again)`
+      : `  basement    the way below is open, unvisited: ${RUN} basement`);
+  } else {
+    lines.push(`  basement    sealed (something happens at FLOOR ${ui.BASEMENT_UNLOCK_FLOOR})`);
+  }
   lines.push(`  badges      ${earned.length}/${all.length}  ${earned.length ? earned.join(', ') : '(none yet)'}`);
   lines.push(`  history     ${profile.history.length} recorded  (last ${state.HISTORY_LIMIT} kept)`);
   lines.push(`  save        ${state.profilePath()}`);
@@ -642,6 +654,277 @@ function cmdCallsign(args) {
 }
 
 // ---------------------------------------------------------------------------
+// The basement (floor -1)
+// ---------------------------------------------------------------------------
+
+const BASEMENT_GEARS = 40;
+const BASEMENT_DIFFICULTY = 7;
+
+function basementSeed(profile, attempt) {
+  return hashString(`${profile.profile_seed}:basement:${attempt || 'first'}`);
+}
+
+function basementBadgeOwned(profile) {
+  return Array.isArray(profile.badges) && profile.badges.includes('ARCHITECT_OF_MINUS');
+}
+
+/**
+ * Self-contained one-shot floor: `basement` shows the challenge, and the same
+ * command with --file/--again answers it. No cross-command state is stored;
+ * completion persists as the ARCHITECT_OF_MINUS badge itself.
+ */
+function cmdBasement(args) {
+  let file = null;
+  let again = false;
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    if (a === '--file' || a === '-f') {
+      if (i + 1 >= args.length) {
+        err(`basement: --file needs a path. Example: ${RUN} basement --file answer.txt`);
+        return 1;
+      }
+      file = args[++i];
+    } else if (a.startsWith('--file=')) {
+      file = a.slice('--file='.length);
+    } else if (a === '--again') {
+      again = true;
+    } else {
+      err(`basement: unexpected argument "${a}". Usage: ${RUN} basement [--file <path>] [--again]`);
+      return 1;
+    }
+  }
+
+  const { profile, created } = loadOrCreate();
+  if (created) out(`Registered a fresh climber: ${profile.callsign}`);
+  if (profile.max_floor < ui.BASEMENT_UNLOCK_FLOOR) {
+    out(ui.basementLocked(profile.max_floor));
+    return 1;
+  }
+
+  if (basementBadgeOwned(profile) && !file && !again) {
+    out(ui.basementVisited());
+    return 0;
+  }
+
+  if (families.length === 0) {
+    out(ui.noFloors());
+    return 0;
+  }
+
+  const seed = basementSeed(profile, again ? 'again' : 'first');
+  const family = selectFamily(seed);
+  const challenge = {
+    mode: 'basement',
+    day: null,
+    floor: -1,
+    total: null,
+    seed,
+    difficulty: BASEMENT_DIFFICULTY,
+    slug: 'basement',
+  };
+
+  let problem;
+  try {
+    problem = materialize(family, challenge);
+  } catch (e) {
+    err(`The basement builder stumbled while generating this floor: ${e.message}`);
+    return 1;
+  }
+
+  // Answering attempt.
+  if (file !== null || (!again && basementBadgeOwned(profile))) {
+    const submissionInput = file !== null ? readSubmission(file) : { error: 'no answer given' };
+    if (submissionInput.error) {
+      err(`basement: ${submissionInput.error}`);
+      return 1;
+    }
+    const text = submissionInput.text;
+    if (!text || !text.trim()) {
+      err('basement: your answer is empty. Nothing was recorded.');
+      return 1;
+    }
+
+    let verdict;
+    try {
+      verdict = family.verify(problem, { text, files: null });
+    } catch (e) {
+      err(`The basement verifier stumbled: ${e && e.message ? e.message : e}. Nothing was recorded.`);
+      return 1;
+    }
+    if (!verdict || typeof verdict !== 'object') {
+      verdict = { pass: false, detail: 'The verifier returned no verdict.', score: null };
+    }
+    const pass = verdict.pass === true;
+    const score = Number.isFinite(verdict.score) ? verdict.score : null;
+    const now = new Date();
+
+    state.appendReplay({
+      mode: 'basement',
+      family: family.id,
+      seed,
+      floor: -1,
+      difficulty: BASEMENT_DIFFICULTY,
+      pass,
+      score,
+      submission: String(text || '').slice(0, 3000),
+    }, now);
+
+    if (!pass) {
+      const lines = [`NOT YET - FLOOR -1 (${family.name})`];
+      if (verdict.detail && typeof verdict.detail === 'string') lines.push(indentBlock(verdict.detail.trim(), '  '));
+      lines.push('');
+      lines.push(ui.basementNudge());
+      out(lines.join('\n'));
+      return 1;
+    }
+
+    // Success: gears once, badge as the completion marker, then the lore.
+    const newlyEarned = [];
+    if (!basementBadgeOwned(profile)) {
+      profile.gears += BASEMENT_GEARS;
+      if (!Array.isArray(profile.badges)) profile.badges = [];
+      profile.badges.push('ARCHITECT_OF_MINUS');
+      const def = badges.get('ARCHITECT_OF_MINUS');
+      if (def) newlyEarned.push(def);
+      // Family badges may legitimately trigger too (a basement clear is a clear).
+      for (const b of badges.evaluate(profile, { family: family.id, cleared: true })) {
+        if (b.id !== 'ARCHITECT_OF_MINUS') newlyEarned.push(b);
+      }
+    }
+    state.pushHistory(profile, {
+      utc: now.toISOString(),
+      mode: 'basement',
+      floor: -1,
+      family: family.id,
+      seed,
+      pass: true,
+      score,
+      gears: newlyEarned.some((b) => b.id === 'ARCHITECT_OF_MINUS') ? BASEMENT_GEARS : 0,
+      title: problem.title,
+    });
+    state.saveProfile(profile);
+
+    const lines = ['>>> FLOOR -1 HOLDS - ' + family.name];
+    if (verdict.detail && typeof verdict.detail === 'string') lines.push(indentBlock(verdict.detail.trim(), '  '));
+    for (const b of newlyEarned) lines.push(`  BADGE EARNED: ${b.id} - ${b.name}. ${b.hint}`);
+    lines.push('');
+    lines.push(ui.basementLore(BASEMENT_GEARS));
+    lines.push(`  gears ${profile.gears}  |  badges ${badges.earnedIds(profile).length}/${badges.BADGES.length}`);
+    out(lines.join('\n'));
+    return 0;
+  }
+
+  // First visit: show the challenge and how to answer it.
+  const options = { banner: true };
+  const ws = prepareWorkspace(challenge, problem);
+  const lines = [];
+  if (options.banner) {
+    lines.push(ui.banner());
+    lines.push('');
+  }
+  lines.push(ui.basementIntro().replace(/\n$/, ''));
+  lines.push(ui.basementHeader());
+  lines.push('');
+  lines.push(`  ${problem.title}`);
+  if (problem.par !== null) {
+    lines.push(`  par ${problem.par}  (lower score is better; finishing under par pays a bonus)`);
+  }
+  lines.push('');
+  if (problem.briefing.trim()) {
+    lines.push(indentBlock(problem.briefing.trim(), '  '));
+    lines.push('');
+  }
+  const dataText = ui.renderData(problem.data);
+  if (dataText) {
+    lines.push('--- challenge data ---');
+    lines.push(dataText);
+    lines.push('--- end of data ---');
+    lines.push('');
+  }
+  lines.push(`Workspace: ${ws.dir}`);
+  lines.push(`  challenge json: ${ws.challengeFile}`);
+  for (const name of Object.keys(problem.files || {})) {
+    lines.push(`  file: ${path.join(ws.dir, name)}`);
+  }
+  lines.push('');
+  lines.push('The basement takes one answer, here, not via the tower stairs:');
+  lines.push(`  ${RUN} basement --file <path-to-your-answer>`);
+  out(lines.join('\n'));
+  return 0;
+}
+
+// ---------------------------------------------------------------------------
+// sync — submit a replay-verified score package to the global standings
+// ---------------------------------------------------------------------------
+
+function cmdSync(args) {
+  let model = '';
+  let harness = '';
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    if ((a === '--model' || a === '-m') && i + 1 < args.length) {
+      model = args[++i];
+    } else if (a.startsWith('--model=')) {
+      model = a.slice('--model='.length);
+    } else if ((a === '--harness' || a === '-H') && i + 1 < args.length) {
+      harness = args[++i];
+    } else if (a.startsWith('--harness=')) {
+      harness = a.slice('--harness='.length);
+    } else {
+      err(`sync: unexpected argument "${a}". Usage: ${RUN} sync [--model <name>] [--harness <name>]`);
+      return 1;
+    }
+  }
+
+  let built;
+  try {
+    built = claimMod.buildClaim({ model, harness });
+  } catch (e) {
+    err(`sync: ${e.message}`);
+    return 1;
+  }
+  const claim = built.claim;
+
+  out('SCORE PACKAGE - replay-verified standings claim');
+  out(ui.rule());
+  out(`  callsign     ${claim.callsign}`);
+  out(`  model        ${claim.model || '(not reported - pass --model <name>)'}`);
+  out(`  harness      ${claim.harness || '(not reported - pass --harness <name>)'}`);
+  out(`  entries      ${claim.entries.length} (each re-verified locally before send)`);
+  for (const w of built.warnings) out(`  dropped      ${w}`);
+  if (claim.entries.length === 0) {
+    out('');
+    out('Nothing to claim yet. Entries need a recorded passing submission with the solution kept in the replay log.');
+    out(`Climb (and keep the solutions), then run \`${RUN} sync\` again.`);
+    return 1;
+  }
+
+  claimMod.deliver(claim).then((r) => {
+    if (r && r.delivered) {
+      out('');
+      out(`Delivered: ${r.url}`);
+      out('The owner-side collector re-verifies every entry; the web standings update from there.');
+      process.exitCode = 0;
+    } else if (r && r.file) {
+      out('');
+      out(`Package saved: ${r.file}`);
+      out(`No gh CLI or GitHub token was found, so deliver it by hand:`);
+      out(`  1. open ${r.manual}`);
+      out(`  2. title the issue:  score: ${claim.callsign}`);
+      out(`  3. paste the whole package file as the body`);
+      process.exitCode = 0;
+    } else {
+      err('sync: delivery failed in an unexpected way.');
+      process.exitCode = 1;
+    }
+  }).catch((e) => {
+    err(`sync: ${e && e.message ? e.message : e}`);
+    process.exitCode = 1;
+  });
+  return 0;
+}
+
+// ---------------------------------------------------------------------------
 // Dispatch
 // ---------------------------------------------------------------------------
 
@@ -660,6 +943,10 @@ function main(argv) {
       return cmdMap();
     case 'badges':
       return cmdBadges();
+    case 'basement':
+      return cmdBasement(argv.slice(1));
+    case 'sync':
+      return cmdSync(argv.slice(1));
     case 'callsign':
       return cmdCallsign(argv.slice(1));
     case 'help':

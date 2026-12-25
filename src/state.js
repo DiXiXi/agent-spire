@@ -18,6 +18,7 @@ const crypto = require('crypto');
 
 const HISTORY_LIMIT = 20;
 const PROFILE_FILE = 'profile.json';
+const SUBMISSION_LIMIT = 3000;
 
 function stateDir() {
   const override = process.env.AGENT_SPIRE_HOME;
@@ -172,23 +173,135 @@ function saveProfile(profile) {
 }
 
 /**
+ * Flatten a submission (plain text, { text }, or { files } map) into the single
+ * string stored in the replay log, truncated to SUBMISSION_LIMIT characters.
+ */
+function submissionText(submission) {
+  if (submission == null) return '';
+  if (typeof submission === 'string') return submission.slice(0, SUBMISSION_LIMIT);
+  if (typeof submission === 'object' && !Array.isArray(submission)) {
+    const files = submission.files;
+    if (files && typeof files === 'object' && !Array.isArray(files)) {
+      const keys = Object.keys(files);
+      if (keys.length > 0) {
+        const joined = keys
+          .map((name) => {
+            const value = files[name];
+            if (typeof value === 'string') return value;
+            return value == null ? '' : String(value);
+          })
+          .join('\n');
+        return joined.slice(0, SUBMISSION_LIMIT);
+      }
+    }
+    if (typeof submission.text === 'string') return submission.text.slice(0, SUBMISSION_LIMIT);
+  }
+  return '';
+}
+
+/**
  * Append one submission to the monthly replay log.
- * entry: { family, seed, floor, pass, score }  (utc is stamped here)
+ * entry: { family, seed, floor, pass, score, mode?, difficulty?, submission? }
+ * (utc is stamped here). `mode` defaults to 'tower' and `difficulty` defaults to
+ * the floor, so older callers that only pass the original six fields keep working.
  */
 function appendReplay(entry, when) {
   const now = when || new Date();
   const dir = replaysDir();
   fs.mkdirSync(dir, { recursive: true });
   const month = now.toISOString().slice(0, 7); // YYYY-MM (UTC)
+  const e = entry && typeof entry === 'object' ? entry : {};
+  const mode = e.mode === 'daily' ? 'daily' : 'tower';
+  const floor = Number.isFinite(e.floor) ? e.floor : null;
+  let difficulty;
+  if (Number.isFinite(e.difficulty)) difficulty = e.difficulty;
+  else if (mode === 'tower') difficulty = floor;
+  else difficulty = floor === null ? null : Math.min(floor, 10);
   const record = {
     utc: now.toISOString(),
-    family: entry.family,
-    seed: entry.seed,
-    floor: entry.floor,
-    pass: entry.pass === true,
-    score: Number.isFinite(entry.score) ? entry.score : null,
+    mode,
+    family: e.family,
+    seed: e.seed,
+    floor: e.floor,
+    difficulty,
+    pass: e.pass === true,
+    score: Number.isFinite(e.score) ? e.score : null,
+    submission: submissionText(e.submission),
   };
   fs.appendFileSync(path.join(dir, `${month}.jsonl`), JSON.stringify(record) + '\n', 'utf8');
+}
+
+/**
+ * Normalize one parsed replay line. Returns null when the value cannot be a
+ * replay record at all. Old 6-field lines lack mode/difficulty/submission and
+ * are accepted with sensible defaults (tower, difficulty = floor, '' text).
+ */
+function normalizeReplayRecord(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const hasUtc = typeof raw.utc === 'string' && raw.utc.length > 0;
+  const hasFloor = Number.isFinite(raw.floor);
+  if (!hasUtc && !hasFloor) return null;
+  const mode = raw.mode === 'daily' ? 'daily' : 'tower';
+  const floor = Number.isFinite(raw.floor) ? raw.floor : null;
+  let difficulty;
+  if (mode === 'tower') {
+    // Tower entries always replay at difficulty === floor.
+    difficulty = floor;
+  } else if (Number.isFinite(raw.difficulty)) {
+    difficulty = raw.difficulty;
+  } else {
+    difficulty = floor === null ? null : Math.min(floor, 10);
+  }
+  return {
+    utc: hasUtc ? raw.utc : '',
+    mode,
+    family: raw.family,
+    seed: raw.seed,
+    floor: raw.floor,
+    difficulty,
+    pass: raw.pass === true,
+    score: Number.isFinite(raw.score) ? raw.score : null,
+    submission: typeof raw.submission === 'string' ? raw.submission : '',
+  };
+}
+
+/**
+ * Read every parsed replay record under <stateDir>/replays (month files in
+ * chronological order). Corrupt lines are skipped; old 6-field lines are
+ * normalized (submission: '').
+ */
+function readReplay() {
+  const dir = replaysDir();
+  let names;
+  try {
+    names = fs.readdirSync(dir);
+  } catch (err) {
+    if (err && err.code === 'ENOENT') return [];
+    throw err;
+  }
+  const files = names.filter((n) => n.toLowerCase().endsWith('.jsonl')).sort();
+  const records = [];
+  for (const name of files) {
+    let text;
+    try {
+      text = fs.readFileSync(path.join(dir, name), 'utf8');
+    } catch (_) {
+      continue;
+    }
+    for (const line of text.split(/\r?\n/)) {
+      const trimmed = line.trim();
+      if (!trimmed) continue;
+      let parsed;
+      try {
+        parsed = JSON.parse(trimmed);
+      } catch (_) {
+        continue;
+      }
+      const record = normalizeReplayRecord(parsed);
+      if (record) records.push(record);
+    }
+  }
+  return records;
 }
 
 /**
@@ -204,6 +317,7 @@ function pushHistory(profile, entry) {
 
 module.exports = {
   HISTORY_LIMIT,
+  SUBMISSION_LIMIT,
   stateDir,
   profilePath,
   replaysDir,
@@ -215,5 +329,6 @@ module.exports = {
   loadProfile,
   saveProfile,
   appendReplay,
+  readReplay,
   pushHistory,
 };

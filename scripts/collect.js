@@ -1,0 +1,506 @@
+#!/usr/bin/env node
+'use strict';
+
+/**
+ * Owner-side leaderboard collector (M3).
+ *
+ * Reads "score: <callsign>" GitHub Issues from DiXiXi/agent-spire, parses each
+ * issue body as a claim JSON package, re-verifies every submitted solution
+ * locally from { family, seed, difficulty, submission } and writes the verified
+ * standings to docs/leaderboard.json (the static page next to it renders it).
+ *
+ * Usage:
+ *   node scripts/collect.js [--dry-run]
+ *
+ * Token: GITHUB_TOKEN, else `git credential fill` (protocol=https,
+ * host=github.com). If neither yields a token the script prints
+ * "no token: cannot fetch issues" and exits 0.
+ * Env: AGENT_SPIRE_OFFLINE=1 (or AGENT_SPIRE_NO_TOKEN=1) skips token lookup;
+ * AGENT_SPIRE_REPO overrides the default repository DiXiXi/agent-spire.
+ *
+ * The token is only placed in request headers and is never printed.
+ */
+
+const fs = require('fs');
+const path = require('path');
+const https = require('https');
+const { spawnSync } = require('child_process');
+
+const families = require('../src/floors');
+
+const DEFAULT_REPO = 'DiXiXi/agent-spire';
+const MAX_ENTRIES = 8;
+const NETWORK_TIMEOUT_MS = 10000;
+const MAX_PAGES = 20;
+const OUTPUT_FILE = path.join(__dirname, '..', 'docs', 'leaderboard.json');
+const NOTE = 'All identities are self-reported; floor clears are replay-verified.';
+
+// ---------------------------------------------------------------------------
+// Env / token
+// ---------------------------------------------------------------------------
+
+function envFlag(name) {
+  const v = process.env[name];
+  if (v === undefined || v === null) return false;
+  const s = String(v).trim().toLowerCase();
+  return s !== '' && s !== '0' && s !== 'false' && s !== 'no' && s !== 'off';
+}
+
+function repoName() {
+  const override = process.env.AGENT_SPIRE_REPO;
+  return override && override.trim() ? override.trim() : DEFAULT_REPO;
+}
+
+function tokenFromGitCredential() {
+  try {
+    const res = spawnSync('git', ['credential', 'fill'], {
+      input: 'protocol=https\nhost=github.com\n\n',
+      encoding: 'utf8',
+      timeout: NETWORK_TIMEOUT_MS,
+      windowsHide: true,
+      env: Object.assign({}, process.env, { GIT_TERMINAL_PROMPT: '0' }),
+    });
+    if (res.error || res.status !== 0 || typeof res.stdout !== 'string') return null;
+    for (const line of res.stdout.split(/\r?\n/)) {
+      if (line.startsWith('password=')) {
+        const token = line.slice('password='.length).trim();
+        if (token) return token;
+      }
+    }
+  } catch (_) {
+    // git missing or no credential helper
+  }
+  return null;
+}
+
+function getToken() {
+  if (envFlag('AGENT_SPIRE_OFFLINE') || envFlag('AGENT_SPIRE_NO_TOKEN')) return null;
+  const env = process.env.GITHUB_TOKEN;
+  if (typeof env === 'string' && env.trim()) return env.trim();
+  return tokenFromGitCredential();
+}
+
+// ---------------------------------------------------------------------------
+// GitHub API (GET only)
+// ---------------------------------------------------------------------------
+
+function nextLink(linkHeader) {
+  if (typeof linkHeader !== 'string' || !linkHeader) return null;
+  for (const part of linkHeader.split(',')) {
+    const m = /<([^>]+)>\s*;\s*rel="next"/.exec(part);
+    if (m) return m[1];
+  }
+  return null;
+}
+
+function httpGet(url, token) {
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    let timer = null;
+    let req = null;
+    const finish = (fn, value) => {
+      if (settled) return;
+      settled = true;
+      if (timer) clearTimeout(timer);
+      fn(value);
+    };
+    let parsedUrl;
+    try {
+      parsedUrl = new URL(url);
+    } catch (err) {
+      finish(reject, new Error('invalid URL'));
+      return;
+    }
+    try {
+      req = https.request({
+        protocol: 'https:',
+        hostname: parsedUrl.hostname,
+        path: parsedUrl.pathname + parsedUrl.search,
+        method: 'GET',
+        headers: {
+          'User-Agent': 'agent-spire-collector',
+          Accept: 'application/vnd.github+json',
+          Authorization: `Bearer ${token}`,
+          'X-GitHub-Api-Version': '2022-11-28',
+        },
+      }, (res) => {
+        let body = '';
+        res.setEncoding('utf8');
+        res.on('data', (chunk) => { body += chunk; });
+        res.on('error', () => finish(reject, new Error('response stream failed')));
+        res.on('end', () => finish(resolve, { status: res.statusCode, headers: res.headers, body }));
+      });
+      req.setTimeout(NETWORK_TIMEOUT_MS, () => {
+        try { req.destroy(new Error('request timed out')); } catch (_) { /* ignore */ }
+      });
+      req.on('error', (err) => finish(reject, new Error(err && err.message ? err.message : 'request failed')));
+      timer = setTimeout(() => {
+        finish(reject, new Error(`request timed out after ${NETWORK_TIMEOUT_MS} ms`));
+        try { if (req) req.destroy(); } catch (_) { /* ignore */ }
+      }, NETWORK_TIMEOUT_MS);
+      if (typeof timer.unref === 'function') timer.unref();
+      req.end();
+    } catch (err) {
+      finish(reject, new Error(err && err.message ? err.message : 'request failed'));
+    }
+  });
+}
+
+async function fetchIssues(token) {
+  const repo = repoName();
+  let url = `https://api.github.com/repos/${repo}/issues?state=all&per_page=100`;
+  const all = [];
+  for (let page = 0; page < MAX_PAGES; page++) {
+    if (!url.startsWith('https://api.github.com/')) {
+      throw new Error('refusing to follow a non-GitHub pagination URL');
+    }
+    const res = await httpGet(url, token);
+    if (res.status < 200 || res.status >= 300) {
+      let detail = '';
+      try {
+        const parsed = JSON.parse(res.body);
+        if (parsed && typeof parsed.message === 'string') detail = `: ${parsed.message}`;
+      } catch (_) {
+        // ignore non-JSON error bodies
+      }
+      throw new Error(`GitHub API returned HTTP ${res.status}${detail}`);
+    }
+    let data;
+    try {
+      data = JSON.parse(res.body);
+    } catch (_) {
+      throw new Error('GitHub API returned invalid JSON');
+    }
+    if (!Array.isArray(data)) throw new Error('GitHub API returned an unexpected payload');
+    for (const issue of data) all.push(issue);
+    const next = nextLink(res.headers && res.headers.link);
+    if (!next) break;
+    url = next;
+  }
+  return all;
+}
+
+// ---------------------------------------------------------------------------
+// Claim parsing
+// ---------------------------------------------------------------------------
+
+/**
+ * Extract the claim JSON from an issue body: prefer the ```json ... ``` fence
+ * (last closing fence, so backticks inside a submitted program are tolerated),
+ * fall back to a bare JSON document.
+ */
+function parseClaimBody(body) {
+  if (typeof body !== 'string' || body.trim() === '') return { ok: false, reason: 'empty issue body' };
+  const text = body.replace(/\r\n/g, '\n');
+  let candidate = null;
+  const open = text.indexOf('```json');
+  if (open !== -1) {
+    const lineEnd = text.indexOf('\n', open);
+    const close = text.lastIndexOf('```');
+    if (lineEnd !== -1 && close > lineEnd) candidate = text.slice(lineEnd + 1, close);
+  }
+  if (candidate === null) {
+    const fenced = /^\s*```[A-Za-z]*\s*\n([\s\S]*?)\n```\s*$/.exec(text.trim());
+    candidate = fenced ? fenced[1] : text.trim();
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(candidate.trim());
+  } catch (err) {
+    return { ok: false, reason: `invalid claim JSON (${err && err.message ? err.message : err})` };
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return { ok: false, reason: 'claim JSON is not an object' };
+  }
+  return { ok: true, claim: parsed };
+}
+
+function utcValue(utc) {
+  const t = Date.parse(utc);
+  return Number.isFinite(t) ? t : 0;
+}
+
+function isPositiveInteger(n) {
+  return Number.isInteger(n) && n >= 1;
+}
+
+function findFamily(id) {
+  return families.find((f) => f.id === id) || null;
+}
+
+/**
+ * Replay one entry: regenerate the problem from { family, seed, difficulty }
+ * and re-run verify() on the submitted text. Requires pass, matching score,
+ * and for tower entries difficulty === floor.
+ */
+function replayEntry(entry) {
+  if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return { ok: false, reason: 'entry is not an object' };
+  if (entry.mode !== 'tower' && entry.mode !== 'daily') return { ok: false, reason: `invalid mode ${JSON.stringify(entry.mode)}` };
+  if (entry.pass !== true) return { ok: false, reason: 'entry is not a pass' };
+  if (typeof entry.utc !== 'string' || !entry.utc) return { ok: false, reason: 'missing utc' };
+  if (typeof entry.family !== 'string' || !entry.family) return { ok: false, reason: 'missing family' };
+  if (!Number.isFinite(entry.seed)) return { ok: false, reason: 'seed is not a finite number' };
+  if (!isPositiveInteger(entry.floor)) return { ok: false, reason: 'floor is not a positive integer' };
+  if (!isPositiveInteger(entry.difficulty)) return { ok: false, reason: 'difficulty is not a positive integer' };
+  if (entry.mode === 'tower' && entry.difficulty !== entry.floor) {
+    return { ok: false, reason: `tower difficulty ${entry.difficulty} must equal floor ${entry.floor}` };
+  }
+  if (entry.mode === 'daily' && (entry.floor < 1 || entry.floor > 10 || entry.difficulty < 1 || entry.difficulty > 10)) {
+    return { ok: false, reason: 'daily floor/difficulty outside 1..10' };
+  }
+  if (typeof entry.submission !== 'string' || entry.submission.trim() === '') return { ok: false, reason: 'empty submission' };
+  if (entry.score !== null && entry.score !== undefined && !Number.isFinite(entry.score)) {
+    return { ok: false, reason: 'score is not a number or null' };
+  }
+  const family = findFamily(entry.family);
+  if (!family) return { ok: false, reason: `unknown family ${JSON.stringify(entry.family)}` };
+
+  let problem;
+  try {
+    problem = family.generate({ seed: entry.seed, difficulty: entry.difficulty });
+  } catch (err) {
+    return { ok: false, reason: `generator failed: ${err && err.message ? err.message : String(err)}` };
+  }
+  let verdict;
+  try {
+    verdict = family.verify(problem, { text: entry.submission, files: null });
+  } catch (err) {
+    return { ok: false, reason: `verifier threw: ${err && err.message ? err.message : String(err)}` };
+  }
+  if (!verdict || verdict.pass !== true) {
+    const detail = verdict && typeof verdict.detail === 'string' && verdict.detail ? verdict.detail : 'verification failed';
+    return { ok: false, reason: `verification failed: ${detail}` };
+  }
+  const claimed = Number.isFinite(entry.score) ? entry.score : null;
+  const replayed = Number.isFinite(verdict.score) ? verdict.score : null;
+  if (claimed !== replayed) {
+    return {
+      ok: false,
+      reason: `score mismatch: claim says ${claimed === null ? 'none' : claimed}, replay gives ${replayed === null ? 'none' : replayed}`,
+    };
+  }
+  return {
+    ok: true,
+    score: replayed,
+    par: Number.isFinite(problem.par) ? problem.par : null,
+  };
+}
+
+function briefEntry(entry, index) {
+  const where = entry && typeof entry === 'object'
+    ? `${entry.mode === 'tower' ? 'tower' : 'daily'} floor ${entry.floor}`
+    : 'entry';
+  return `entry ${index + 1} (${where})`;
+}
+
+/**
+ * Verify a whole claim (all-or-nothing) and compute its leaderboard stats.
+ * Returns { ok, reasons } on failure or
+ * { ok: true, max_floor, daily_score, verified_gears, last_seen } on success.
+ */
+function verifyClaim(claim) {
+  if (!Array.isArray(claim.entries) || claim.entries.length === 0) {
+    return { ok: false, reasons: ['no entries'] };
+  }
+  if (claim.entries.length > MAX_ENTRIES) {
+    return { ok: false, reasons: [`too many entries (${claim.entries.length} > ${MAX_ENTRIES})`] };
+  }
+  const reasons = [];
+  let maxFloor = 0;
+  let dailyScore = 0;
+  let verifiedGears = 0;
+  let lastSeen = '';
+  let lastSeenMs = -Infinity;
+
+  for (let i = 0; i < claim.entries.length; i++) {
+    const entry = claim.entries[i];
+    let res;
+    try {
+      res = replayEntry(entry);
+    } catch (err) {
+      res = { ok: false, reason: `replay threw: ${err && err.message ? err.message : String(err)}` };
+    }
+    if (!res.ok) {
+      reasons.push(`${briefEntry(entry, i)}: ${res.reason}`);
+      continue;
+    }
+    let gear = 10;
+    if (typeof res.par === 'number' && Number.isFinite(res.par)
+      && typeof res.score === 'number' && Number.isFinite(res.score)) {
+      gear += Math.min(10, Math.max(0, res.par - res.score));
+    }
+    verifiedGears += gear;
+    if (entry.mode === 'tower') maxFloor = Math.max(maxFloor, entry.floor);
+    else dailyScore += 1;
+    const ms = utcValue(entry.utc);
+    if (lastSeen === '' || ms > lastSeenMs) {
+      lastSeen = entry.utc;
+      lastSeenMs = ms;
+    }
+  }
+  if (reasons.length > 0) return { ok: false, reasons };
+  return { ok: true, max_floor: maxFloor, daily_score: dailyScore, verified_gears: verifiedGears, last_seen: lastSeen };
+}
+
+function claimBadges(claim) {
+  if (Array.isArray(claim.badges)) return claim.badges.filter((b) => typeof b === 'string');
+  if (typeof claim.badges === 'string' && claim.badges) return [claim.badges];
+  return [];
+}
+
+// ---------------------------------------------------------------------------
+// Main
+// ---------------------------------------------------------------------------
+
+function formatTable(rows) {
+  const header = ['RANK', 'CALLSIGN', 'MAX_FLOOR', 'DAILY', 'BADGES', 'GEARS', 'LAST_SEEN', 'MODEL', 'HARNESS'];
+  const data = rows.map((r) => [
+    r.rank, r.callsign, r.max_floor, r.daily_score, r.badges_count, r.verified_gears, r.last_seen, r.model, r.harness,
+  ].map((v) => (v === undefined || v === null || v === '' ? '-' : String(v))));
+  const widths = header.map((h, i) => Math.max(h.length, ...data.map((row) => row[i].length)));
+  const fmt = (cells) => cells.map((c, i) => c.padEnd(widths[i])).join('  ').trimEnd();
+  const lines = [fmt(header)];
+  for (const row of data) lines.push(fmt(row));
+  return lines.join('\n');
+}
+
+async function main(argv) {
+  let dryRun = false;
+  for (const arg of argv) {
+    if (arg === '--dry-run') {
+      dryRun = true;
+    } else {
+      console.error(`collect: unknown argument "${arg}". Usage: node scripts/collect.js [--dry-run]`);
+      return 2;
+    }
+  }
+
+  const token = getToken();
+  if (!token) {
+    console.log('no token: cannot fetch issues');
+    return 0;
+  }
+
+  let issues;
+  try {
+    issues = await fetchIssues(token);
+  } catch (err) {
+    console.error(`collect: could not fetch issues: ${err && err.message ? err.message : String(err)}`);
+    return 1;
+  }
+
+  const skipped = [];
+  const byCallsign = new Map();
+
+  for (const issue of issues) {
+    if (!issue || typeof issue !== 'object') continue;
+    if (issue.pull_request) continue;
+    const title = typeof issue.title === 'string' ? issue.title.trim() : '';
+    if (!title.startsWith('score:')) continue;
+    const ref = `issue #${issue.number !== undefined ? issue.number : '?'}`;
+
+    const parsed = parseClaimBody(issue.body);
+    if (!parsed.ok) {
+      skipped.push({ label: ref, reason: parsed.reason });
+      continue;
+    }
+    const claim = parsed.claim;
+    if (claim.v !== 1) {
+      skipped.push({ label: ref, reason: `unsupported claim version ${JSON.stringify(claim.v)}` });
+      continue;
+    }
+    if (typeof claim.callsign !== 'string' || !claim.callsign.trim()) {
+      skipped.push({ label: ref, reason: 'missing callsign' });
+      continue;
+    }
+    const callsign = claim.callsign.trim();
+    const generatedMs = utcValue(claim.generated_utc);
+    const prev = byCallsign.get(callsign);
+    if (!prev || generatedMs > prev.generatedMs) {
+      byCallsign.set(callsign, { claim, ref, generatedMs });
+    }
+  }
+
+  const rows = [];
+  for (const [callsign, item] of byCallsign) {
+    const claim = item.claim;
+    let verified;
+    try {
+      verified = verifyClaim(claim);
+    } catch (err) {
+      verified = { ok: false, reasons: [`verification threw: ${err && err.message ? err.message : String(err)}`] };
+    }
+    if (!verified.ok) {
+      skipped.push({ label: `${callsign} (${item.ref})`, reason: verified.reasons.join('; ') });
+      continue;
+    }
+    const badges = claimBadges(claim);
+    rows.push({
+      rank: 0,
+      callsign,
+      model: typeof claim.model === 'string' ? claim.model : '',
+      harness: typeof claim.harness === 'string' ? claim.harness : '',
+      max_floor: verified.max_floor,
+      daily_score: verified.daily_score,
+      badges,
+      badges_count: badges.length,
+      last_seen: verified.last_seen,
+      verified_gears: verified.verified_gears,
+    });
+  }
+
+  // Rank: max_floor desc, then verified_gears desc; stable tie-breakers below.
+  rows.sort((a, b) => {
+    if (b.max_floor !== a.max_floor) return b.max_floor - a.max_floor;
+    if (b.verified_gears !== a.verified_gears) return b.verified_gears - a.verified_gears;
+    if (b.daily_score !== a.daily_score) return b.daily_score - a.daily_score;
+    if (a.last_seen < b.last_seen) return 1;
+    if (a.last_seen > b.last_seen) return -1;
+    if (a.callsign < b.callsign) return -1;
+    if (a.callsign > b.callsign) return 1;
+    return 0;
+  });
+  rows.forEach((row, index) => { row.rank = index + 1; });
+
+  if (skipped.length > 0) {
+    console.log(`Skipped claims (${skipped.length}):`);
+    for (const s of skipped) console.log(`  - ${s.label}: ${s.reason}`);
+    console.log('');
+  }
+  if (rows.length === 0) {
+    console.log('No verified claims.');
+  } else {
+    console.log(`Verified leaderboard (${rows.length} ${rows.length === 1 ? 'entry' : 'entries'}):`);
+    console.log(formatTable(rows));
+  }
+
+  if (dryRun) {
+    console.log(`Dry run: ${OUTPUT_FILE} not written.`);
+    return 0;
+  }
+  const payload = {
+    generated: new Date().toISOString(),
+    entries: rows,
+    note: NOTE,
+  };
+  try {
+    fs.mkdirSync(path.dirname(OUTPUT_FILE), { recursive: true });
+    fs.writeFileSync(OUTPUT_FILE, JSON.stringify(payload, null, 2) + '\n', 'utf8');
+  } catch (err) {
+    console.error(`collect: could not write ${OUTPUT_FILE}: ${err && err.message ? err.message : String(err)}`);
+    return 1;
+  }
+  console.log(`Wrote ${OUTPUT_FILE} (${rows.length} ${rows.length === 1 ? 'entry' : 'entries'}).`);
+  return 0;
+}
+
+if (require.main === module) {
+  main(process.argv.slice(2))
+    .then((code) => { process.exitCode = typeof code === 'number' ? code : 0; })
+    .catch((err) => {
+      console.error(`collect: ${err && err.message ? err.message : String(err)}`);
+      process.exitCode = 1;
+    });
+}
+
+module.exports = { parseClaimBody, verifyClaim, replayEntry, formatTable, main };
