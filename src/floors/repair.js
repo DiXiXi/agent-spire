@@ -516,11 +516,18 @@ function findTemplate(id) {
 // Generation
 // ---------------------------------------------------------------------------
 
-function buildRepair(seed, difficulty) {
+// Community pack bug keys -> the internal bug id of each template. Every template
+// carries all four kinds: offbyone, swapargs, wrongop, wrongcondition.
+const PACK_BUGS = {
+  wordstats: { offbyone: 'offbyone_lines', swapargs: 'swapped_args', wrongop: 'wrong_threshold', wrongcondition: 'wrong_top_compare' },
+  logparse: { offbyone: 'offbyone_lines', swapargs: 'swapped_args', wrongop: 'wrong_empty_compare', wrongcondition: 'wrong_level_compare' },
+  filenames: { offbyone: 'offbyone_lines', swapargs: 'swapped_args', wrongop: 'wrong_whitespace_regex', wrongcondition: 'wrong_suffix_condition' },
+};
+const PACK_BUG_KEYS = ['offbyone', 'swapargs', 'wrongop', 'wrongcondition'];
+const TEMPLATE_IDS = TEMPLATES.map((t) => t.id);
+
+function composeRepair(template, bug, next, seed, difficulty) {
   const d = clampDifficulty(difficulty);
-  const next = mulberry32(seedToUint(seed));
-  const template = pick(next, TEMPLATES);
-  const bug = pick(next, template.bugs);
   const cases = template.cases(next, d);
   const broken = template.gold.replace(bug.find, bug.replace);
   const exampleExpected = template.goldOutput(lf(template.example));
@@ -580,7 +587,46 @@ function buildRepair(seed, difficulty) {
       seed,
     },
   };
-  return { problem, tests: cases, template, bug };
+  return { problem, tests: cases, template, bug, broken, gold: template.gold };
+}
+
+function buildRepair(seed, difficulty) {
+  const d = clampDifficulty(difficulty);
+  const next = mulberry32(seedToUint(seed));
+  const template = pick(next, TEMPLATES);
+  const bug = pick(next, template.bugs);
+  return composeRepair(template, bug, next, seed, d);
+}
+
+/**
+ * Pure authoring hook: build a repair floor for a chosen template and pack bug key
+ * ('offbyone' | 'swapargs' | 'wrongop' | 'wrongcondition') from a seed.
+ * Returns { broken, gold, tests, template, bug, problem } or null for unknown ids.
+ * The seeded test cases depend only on (seed, difficulty), not on the bug.
+ */
+function buildBySeed(templateId, bugKey, seed, difficulty) {
+  const template = findTemplate(templateId);
+  if (!template) return null;
+  const bugId = PACK_BUGS[templateId] && PACK_BUGS[templateId][bugKey];
+  if (!bugId) return null;
+  const bug = template.bugs.find((b) => b.id === bugId);
+  if (!bug) return null;
+  const d = clampDifficulty(difficulty === undefined ? 5 : difficulty);
+  const next = mulberry32(seedToUint(seed));
+  return composeRepair(template, bug, next, seed, d);
+}
+
+/**
+ * Build a repair problem from a validated community pack ({ template, bug, seed }).
+ * The test cases are regenerated from (template, bug, seed, difficulty) at verify time.
+ */
+function buildFromPack(data, difficulty) {
+  const d = clampDifficulty(difficulty);
+  const built = buildBySeed(data.template, data.bug, data.seed, d);
+  if (!built) throw new Error(`unsupported repair pack: ${data.template}/${data.bug}`);
+  const problem = built.problem;
+  problem.meta = { difficulty: d, template: data.template, bug: data.bug, seed: data.seed, community: true };
+  return problem;
 }
 
 // ---------------------------------------------------------------------------
@@ -639,24 +685,20 @@ function buildHarnessSource(tests) {
   ].join('\n') + '\n';
 }
 
-function verifyRepair(problem, submission) {
-  const source = extractSource(submission);
-  if (source == null || source.trim() === '') {
-    return { pass: false, detail: 'No script submitted: provide the corrected broken.js content.', score: null };
-  }
-
-  // Regenerate the test cases deterministically from the stored seed.
-  const build = buildRepair(problem.meta.seed, problem.meta.difficulty);
-  const tests = build.tests;
-  const total = tests.length;
-
+/**
+ * Run `source` against `tests` in a fresh child-process harness (one spawnSync per
+ * harness, each test case runs as its own child; 5 s per case). Never throws.
+ * Returns { ok, passed, failed, total, status, signal, error, stdout }.
+ */
+function runTestsInChild(source, tests) {
   let tmpDir = null;
+  const list = Array.isArray(tests) ? tests : [];
   try {
     tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-spire-repair-'));
     fs.writeFileSync(path.join(tmpDir, SCRIPT_NAME), source, 'utf8');
-    fs.writeFileSync(path.join(tmpDir, 'harness.js'), buildHarnessSource(tests), 'utf8');
+    fs.writeFileSync(path.join(tmpDir, 'harness.js'), buildHarnessSource(list), 'utf8');
 
-    const harnessTimeout = Math.min(90000, CASE_TIMEOUT_MS * total + 5000);
+    const harnessTimeout = Math.min(90000, CASE_TIMEOUT_MS * Math.max(1, list.length) + 5000);
     const res = spawnSync(process.execPath, [path.join(tmpDir, 'harness.js')], {
       cwd: tmpDir,
       encoding: 'utf8',
@@ -665,15 +707,73 @@ function verifyRepair(problem, submission) {
       maxBuffer: 1024 * 1024,
     });
 
+    const stdout = typeof res.stdout === 'string' ? res.stdout : '';
+    const passed = (stdout.match(/^PASS case \d+/gm) || []).length;
+    const failed = (stdout.match(/^FAIL case \d+.*$/gm) || []).map((s) => s.replace(/\s+/g, ' ').trim());
+    return {
+      ok: !res.error && res.status === 0 && passed === list.length && list.length > 0,
+      passed,
+      failed,
+      total: list.length,
+      status: res.status,
+      signal: res.signal || null,
+      error: res.error || null,
+      stderr: typeof res.stderr === 'string' ? res.stderr : '',
+      stdout,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      passed: 0,
+      failed: [],
+      total: list.length,
+      status: null,
+      signal: null,
+      error: err || new Error(String(err)),
+      stderr: '',
+      stdout: '',
+    };
+  } finally {
+    if (tmpDir) {
+      try {
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+      } catch (_) {
+        // best-effort cleanup
+      }
+    }
+  }
+}
+
+function verifyRepair(problem, submission) {
+  const source = extractSource(submission);
+  if (source == null || source.trim() === '') {
+    return { pass: false, detail: 'No script submitted: provide the corrected broken.js content.', score: null };
+  }
+
+  // Regenerate the test cases deterministically from the stored seed (or, for a
+  // community pack, from its template/bug/seed).
+  const meta = problem.meta || {};
+  let tests;
+  if (meta.community === true) {
+    const built = buildBySeed(meta.template, meta.bug, meta.seed, meta.difficulty);
+    if (!built) return { pass: false, detail: 'Malformed community repair problem.', score: null };
+    tests = built.tests;
+  } else {
+    const build = buildRepair(meta.seed, meta.difficulty);
+    tests = build.tests;
+  }
+  const total = tests.length;
+
+  try {
+    const res = runTestsInChild(source, tests);
     if (res.error) {
       const why = res.error.code === 'ETIMEDOUT' ? 'test harness timed out' : 'test harness failed to start: ' + res.error.message;
       return { pass: false, detail: why + '.', score: null };
     }
-    const stdout = typeof res.stdout === 'string' ? res.stdout : '';
-    const passed = (stdout.match(/^PASS case \d+/gm) || []).length;
-    const failed = (stdout.match(/^FAIL case \d+.*$/gm) || []).map((s) => s.replace(/\s+/g, ' ').trim());
+    const passed = res.passed;
+    const failed = res.failed;
 
-    if (res.status === 0 && passed === total) {
+    if (res.ok) {
       return { pass: true, detail: `All ${total}/${total} test cases passed.`, score: null };
     }
 
@@ -683,20 +783,12 @@ function verifyRepair(problem, submission) {
       detail = `${passed}/${total} test cases passed. ${shown}${failed.length > 3 ? `; ... (+${failed.length - 3} more)` : ''}`;
       if (res.signal) detail += ` Harness stopped by ${res.signal}.`;
     } else {
-      const stderr = typeof res.stderr === 'string' ? res.stderr.split(/\r?\n/).filter(Boolean).slice(0, 2).join(' | ') : '';
+      const stderr = res.stderr.split(/\r?\n/).filter(Boolean).slice(0, 2).join(' | ');
       detail = `Test harness did not complete (exit ${res.status}${res.signal ? ', signal ' + res.signal : ''}).` + (stderr ? ' ' + stderr : '');
     }
     return { pass: false, detail, score: null };
   } catch (err) {
     return { pass: false, detail: 'Verification error: ' + (err && err.message ? err.message : String(err)), score: null };
-  } finally {
-    if (tmpDir) {
-      try {
-        fs.rmSync(tmpDir, { recursive: true, force: true });
-      } catch (_) {
-        // best-effort cleanup
-      }
-    }
   }
 }
 
@@ -722,4 +814,11 @@ module.exports = {
     }
     return verifyRepair(problem, submission || {});
   },
+
+  // Pure authoring / community hooks.
+  buildBySeed,
+  runTestsInChild,
+  buildFromPack,
+  PACK_BUG_KEYS,
+  TEMPLATE_IDS,
 };

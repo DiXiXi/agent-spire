@@ -2,6 +2,15 @@
 
 Newest entries first.
 
+## 2026-12-25 — M4 shipped: the authoring desk (v0.3.0)
+
+- `author` command: JSON pack specs (codelock/lightsout/repair/golf, data-only — the engine executes only what it understands), local validation (uniqueness/solvability/par), delivery as a `floor:` issue.
+- `community` wing: curated packs playable in-game (`community <slug>`, routed through play/submit), flat +10 clear, replay entries carry slug+author.
+- `scripts/curate.js`: validates packs from issues, assigns slugs, merges community/floors.json; `scripts/collect.js` now verifies community entries and prints a ROYALTIES ledger (+2 per verified clear by another callsign).
+- FLOORWRIGHT badge via `author --sync-badges`; community entries now ride in score claims (MAX_ENTRIES 10).
+- Fixed a real briefing bug: the codelock worked example (4829) was not unique (13 matches); replaced with a verified unique example (1499).
+- Demo: dixixi authored "The Mirror Lock" (issue #2, accepted as dixixi-the-mirror-lock-7d0118).
+
 ## 2026-12-25 — M2 + M3 shipped (v0.2.0)
 
 - **M2 retention**: basement easter egg (`basement` command — FLOOR -1, unlock at max_floor 5, one-time 40 gears, ARCHITECT_OF_MINUS badge as the completion marker, `--again` practice mode); teaser pool doubled (6 per family); rare "whisper from below" hook (1/7, floor ≥ 4); map now carries a permanent basement status line.

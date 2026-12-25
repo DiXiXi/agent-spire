@@ -29,6 +29,14 @@ const TIGHT_PAR = {
   staircase: 76,
 };
 
+// Reference solutions used to validate authored golf packs. Each must pass every
+// seeded vector for its spec; their trimmed byte lengths are the floor for a pack's par.
+const REFERENCE_SOLUTIONS = {
+  digitsum: "s=0;for(c of require('fs').readFileSync(0))s+=c%16%10;console.log(s)",
+  fizzbuzz: "for(i=0,n=+require('fs').readFileSync(0);i++<n;)console.log(i%3?i:'Fizz')",
+  staircase: "for(i=0,n=+require('fs').readFileSync(0);i++<n;)console.log('*'.repeat(i))",
+};
+
 function clampDifficulty(difficulty) {
   const d = Math.floor(Number(difficulty));
   if (!Number.isFinite(d)) return 1;
@@ -201,14 +209,7 @@ function findSpec(id) {
 // Generation
 // ---------------------------------------------------------------------------
 
-function buildGolf(seed, difficulty) {
-  const d = clampDifficulty(difficulty);
-  const next = mulberry32(seedToUint(seed));
-  const spec = pick(next, SPECS);
-  const par = parFor(spec.id, d);
-  const count = caseCount(d);
-  const vectors = spec.vectors(next, count, d);
-
+function golfBriefing(spec, count, par) {
   const exampleBlocks = spec.examples.map((ex, i) => {
     const lines = [`Example ${i + 1}:`];
     lines.push(`  stdin:  ${JSON.stringify(ex.input)}`);
@@ -216,7 +217,7 @@ function buildGolf(seed, difficulty) {
     return lines.join('\n');
   });
 
-  const briefing = [
+  return [
     'Write the SHORTEST JavaScript program that solves the task below.',
     '',
     ...spec.task,
@@ -245,12 +246,21 @@ function buildGolf(seed, difficulty) {
     'Submit your program source as plain text — either as a file (e.g. solution.js) or via the',
     "submitter's stdin/text path. Submit only the JavaScript source: no markdown fences, no explanations.",
   ].join('\n');
+}
+
+function buildGolf(seed, difficulty) {
+  const d = clampDifficulty(difficulty);
+  const next = mulberry32(seedToUint(seed));
+  const spec = pick(next, SPECS);
+  const par = parFor(spec.id, d);
+  const count = caseCount(d);
+  const vectors = spec.vectors(next, count, d);
 
   return {
     problem: {
       family: 'golf',
       title: `CODE GOLF — ${spec.title}`,
-      briefing,
+      briefing: golfBriefing(spec, count, par),
       data: {
         spec: spec.id,
         caseCount: count,
@@ -264,6 +274,39 @@ function buildGolf(seed, difficulty) {
     par,
     vectors,
   };
+}
+
+/**
+ * Build a golf problem from a validated community pack ({ spec, cases, par }).
+ * The pack's test cases ride on the problem as a non-enumerable `packCases` so
+ * they are not spilled into the workspace `_challenge.json`.
+ */
+function buildFromPack(data, difficulty, seed) {
+  const spec = findSpec(data.spec);
+  if (!spec) throw new Error(`unsupported golf spec "${data.spec}"`);
+  const d = clampDifficulty(difficulty);
+  const par = data.par;
+  const vectors = data.cases.map((tc) => ({ input: tc.input, expected: tc.expected }));
+  const problem = {
+    family: 'golf',
+    title: `CODE GOLF — ${spec.title}`,
+    briefing: golfBriefing(spec, vectors.length, par),
+    data: {
+      spec: spec.id,
+      caseCount: vectors.length,
+      examples: spec.examples.map((ex) => ({ input: ex.input, expected: ex.expected })),
+    },
+    files: null,
+    par,
+    meta: { difficulty: d, spec: spec.id, par, seed: seed === undefined ? 0 : seed, community: true },
+  };
+  Object.defineProperty(problem, 'packCases', { value: vectors, enumerable: false, configurable: true, writable: true });
+  return problem;
+}
+
+/** Trimmed reference solution source for a spec id, or null. */
+function referenceSolution(specId) {
+  return Object.prototype.hasOwnProperty.call(REFERENCE_SOLUTIONS, specId) ? REFERENCE_SOLUTIONS[specId] : null;
 }
 
 // ---------------------------------------------------------------------------
@@ -288,11 +331,62 @@ function clip(s, max) {
   return str.length > max ? str.slice(0, max) + '…' : str;
 }
 
+/** Run one test vector against `code`; returns null on success or a reason string. */
+function runVector(code, tc) {
+  const res = spawnSync(process.execPath, ['-e', code], {
+    input: tc.input,
+    timeout: RUN_TIMEOUT_MS,
+    encoding: 'utf8',
+    windowsHide: true,
+    maxBuffer: 1024 * 1024,
+  });
+  if (res.error) {
+    return res.error.code === 'ETIMEDOUT'
+      ? `timed out after ${RUN_TIMEOUT_MS} ms`
+      : 'failed to start: ' + res.error.message;
+  }
+  if (res.status !== 0) {
+    const errLine = typeof res.stderr === 'string' ? res.stderr.split(/\r?\n/).find((l) => l.trim() !== '') : '';
+    return `exited with status ${res.status}${res.signal ? ' (signal ' + res.signal + ')' : ''}${errLine ? ': ' + clip(errLine.trim(), 100) : ''}`;
+  }
+  const out = typeof res.stdout === 'string' ? res.stdout : '';
+  const allowed = out === tc.expected || out === tc.expected + '\n';
+  if (!allowed) {
+    return `wrong output: expected ${JSON.stringify(clip(tc.expected, 80))} but got ${JSON.stringify(clip(out, 80))}`;
+  }
+  return null;
+}
+
+/**
+ * Run `code` against every vector. Stops at the first failure.
+ * Returns { ok: true } or { ok: false, failure: { index, reason, input } }.
+ */
+function runGolfVectors(code, vectors) {
+  const list = Array.isArray(vectors) ? vectors : [];
+  for (let i = 0; i < list.length; i++) {
+    const tc = list[i];
+    const reason = runVector(code, tc);
+    if (reason) return { ok: false, failure: { index: i, reason, input: tc.input } };
+  }
+  return { ok: true };
+}
+
 function verifyGolf(problem, submission) {
   const meta = problem.meta || {};
-  const built = buildGolf(meta.seed, meta.difficulty);
-  const vectors = built.vectors;
-  const par = built.par;
+  let vectors;
+  let par;
+  if (meta.community === true) {
+    const cases = Array.isArray(problem.packCases) ? problem.packCases : (Array.isArray(meta.cases) ? meta.cases : null);
+    if (!cases || !Number.isFinite(meta.par)) {
+      return { pass: false, detail: 'Malformed community golf problem.', score: null };
+    }
+    vectors = cases;
+    par = meta.par;
+  } else {
+    const built = buildGolf(meta.seed, meta.difficulty);
+    vectors = built.vectors;
+    par = built.par;
+  }
 
   const raw = extractCode(submission);
   if (raw == null) {
@@ -304,37 +398,8 @@ function verifyGolf(problem, submission) {
     return { pass: false, detail: `Empty submission. Score 0 bytes vs par ${par} bytes.`, score: 0 };
   }
 
-  let failure = null;
-  for (let i = 0; i < vectors.length; i++) {
-    const tc = vectors[i];
-    const res = spawnSync(process.execPath, ['-e', code], {
-      input: tc.input,
-      timeout: RUN_TIMEOUT_MS,
-      encoding: 'utf8',
-      windowsHide: true,
-      maxBuffer: 1024 * 1024,
-    });
-
-    let reason = null;
-    if (res.error) {
-      reason = res.error.code === 'ETIMEDOUT'
-        ? `timed out after ${RUN_TIMEOUT_MS} ms`
-        : 'failed to start: ' + res.error.message;
-    } else if (res.status !== 0) {
-      const errLine = typeof res.stderr === 'string' ? res.stderr.split(/\r?\n/).find((l) => l.trim() !== '') : '';
-      reason = `exited with status ${res.status}${res.signal ? ' (signal ' + res.signal + ')' : ''}${errLine ? ': ' + clip(errLine.trim(), 100) : ''}`;
-    } else {
-      const out = typeof res.stdout === 'string' ? res.stdout : '';
-      const allowed = out === tc.expected || out === tc.expected + '\n';
-      if (!allowed) {
-        reason = `wrong output: expected ${JSON.stringify(clip(tc.expected, 80))} but got ${JSON.stringify(clip(out, 80))}`;
-      }
-    }
-    if (reason) {
-      failure = { index: i, reason, input: tc.input };
-      break;
-    }
-  }
+  const run = runGolfVectors(code, vectors);
+  const failure = run.ok ? null : run.failure;
 
   if (failure) {
     return {
@@ -374,4 +439,11 @@ module.exports = {
     }
     return verifyGolf(problem, submission || {});
   },
+
+  // Pure authoring / community hooks.
+  REFERENCE_SOLUTIONS,
+  referenceSolution,
+  runVector,
+  runGolfVectors,
+  buildFromPack,
 };

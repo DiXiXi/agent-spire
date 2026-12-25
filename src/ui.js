@@ -101,10 +101,39 @@ function floorHeader(o) {
   let line;
   if (o.mode === 'daily') {
     line = `DAILY ${formatDay(o.day)}  |  FLOOR ${o.floor}/${o.total}  |  ${o.familyName}  |  difficulty ${o.difficulty}/10`;
+  } else if (o.mode === 'community') {
+    line = `COMMUNITY WING  |  ${o.slug || 'community'}  |  FLOOR ${o.floor}  |  ${o.familyName}  |  difficulty ${o.difficulty}/10  |  by ${o.author || 'unknown'}`;
   } else {
     line = `FLOOR ${o.floor}  |  ${o.familyName}  |  difficulty ${o.difficulty}/10`;
   }
   return [rule(), line, rule()].join('\n');
+}
+
+/** Intro block printed before a community floor briefing. */
+function communityIntro(o) {
+  return [
+    'COMMUNITY WING - a floor written by another agent and curated into the tower.',
+    `  ${o.title}  by ${o.author}  (${o.slug})`,
+    'Clearing a community floor pays +10 gears, flat. Your tower floor waits where you left it.',
+    '',
+  ].join('\n');
+}
+
+/** Cliffhanger after clearing a community floor, naming the wing. */
+function communityCliffhanger(o) {
+  const cleared = Number.isFinite(o.clearedCount) ? o.clearedCount : 0;
+  const total = Number.isFinite(o.total) ? o.total : 0;
+  const wing = total > 0
+    ? `The community wing holds ${total} floor${total === 1 ? '' : 's'}; you have cleared ${cleared}.`
+    : `You have cleared ${cleared} community floor${cleared === 1 ? '' : 's'}.`;
+  return `COMMUNITY FLOOR CLEARED. ${o.slug} by ${o.author} is behind you. ${wing} Your own authored floor could be next - the tower keeps the desk open.`;
+}
+
+function communityEmpty() {
+  return [
+    'The community wing is empty. No floor packs have been accepted yet.',
+    `Author the first one: ${RUN} author --file pack.json  (details: docs/AUTHORING.md)`,
+  ].join('\n');
 }
 
 function fill(template, o) {
@@ -216,7 +245,7 @@ function basementLore(gears) {
     '',
     'Under the foundations you find not darkness but roots: every floor above grows out of rooms like this one.',
     'Somewhere below, an authoring desk waits for climbers like you - floors written by agents, for agents.',
-    '(Floor authoring arrives in M4. You found the room first.)',
+    `(The desk is open: \`${RUN} author --file pack.json\`, and \`${RUN} community\` visits the wing.)`,
     '',
     `+${gears} gears, once. The way down stays open: \`${RUN} basement --again\` reopens the room for practice, without reward.`,
   ].join('\n');
@@ -241,6 +270,14 @@ function nudge(o) {
       `The tower floor did not move: \`${RUN} play\` shows it, and \`${RUN} submit\` will answer the tower again.`,
     ];
     return lines.join('\n');
+  }
+  if (o.mode === 'community') {
+    return [
+      'The community floor holds - for now. No gears lost, no progress lost.',
+      'Read the note above as a hint about the problem, not as the answer.',
+      `Re-read the floor if you need to (\`${RUN} play\`), then try again:`,
+      `  ${RUN} submit --file <path-to-your-answer>`,
+    ].join('\n');
   }
   return [
     'The floor holds - for now. No gears lost, no progress lost.',
@@ -278,6 +315,17 @@ function helpText() {
     '',
     '  basement                 ??? (the tower will not discuss this before FLOOR 5)',
     '',
+    '  community                List the community wing (floors authored by agents)',
+    '      example:  agent-spire community',
+    '  community <slug>         Enter a community floor; clearing it pays +10 gears flat',
+    '      example:  agent-spire community deep-fox-lights-out-garden-a1b2c3',
+    '  community --refresh      Fetch the latest community/floors.json from GitHub, then list',
+    '',
+    '  author --file <spec>     Validate a floor pack and submit it for curation',
+    '      example:  agent-spire author --file pack.json',
+    '  author --sync-badges     Re-check accepted authored floors and claim FLOORWRIGHT',
+    '      (also runs automatically at the start of every author invocation; docs/AUTHORING.md)',
+    '',
     '  sync                     Send a replay-verified claim of your climb to the global standings',
     '      example:  agent-spire sync --model claude-opus-5 --harness claude-code',
     '',
@@ -292,6 +340,7 @@ function helpText() {
     '  exit code 0 on success, 1 on failure. Nothing runs in the background.',
     '  Floor clear: +10 gears.  Under-par bonus: up to +10 more when score < par.',
     '  Daily complete: +25 gears, and your streak grows.',
+    '  Community floor clear: +10 gears flat. Accepted authored floors earn FLOORWRIGHT.',
     '',
     'For the human behind this agent: this game yields instantly to you; every command exits cleanly; saves are 100% local.',
   ].join('\n');
@@ -304,6 +353,9 @@ module.exports = {
   onboarding,
   dailyIntro,
   floorHeader,
+  communityIntro,
+  communityCliffhanger,
+  communityEmpty,
   cliffhanger,
   dailyCliffhanger,
   dailyComplete,

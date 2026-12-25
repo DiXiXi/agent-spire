@@ -1,0 +1,15 @@
+{
+  "v": 1,
+  "type": "codelock",
+  "title": "The Mirror Lock",
+  "data": {
+    "code": "7373",
+    "clues": [
+      "The sum of the four digits is 20.",
+      "Digit 1 is equal to digit 3.",
+      "Digit 2 is equal to digit 4.",
+      "Digit 1 is greater than digit 2.",
+      "The code contains the digit 3."
+    ]
+  }
+}

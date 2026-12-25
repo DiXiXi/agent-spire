@@ -30,11 +30,13 @@ const { spawnSync } = require('child_process');
 
 const state = require('./state');
 const families = require('./floors');
+const community = require('./community');
 
 const CLAIM_VERSION = 1;
-const MAX_ENTRIES = 8;
+const MAX_ENTRIES = 10;
 const TOWER_WINDOW = 5; // floors max_floor-4 .. max_floor
 const DAILY_LIMIT = 3;
+const COMMUNITY_LIMIT = 3; // most recent verified community clears
 const BODY_LIMIT = 60000; // issue body must stay strictly below this
 const DEFAULT_REPO = 'DiXiXi/agent-spire';
 const NETWORK_TIMEOUT_MS = 10000;
@@ -67,6 +69,9 @@ function findFamily(id) {
 }
 
 function describeEntry(entry) {
+  if (entry.mode === 'community') {
+    return `community floor ${typeof entry.slug === 'string' ? entry.slug : '?'}`;
+  }
   const where = entry.mode === 'tower' ? `tower floor ${entry.floor}` : `daily floor ${entry.floor}`;
   return `${where} (${entry.family}, seed ${entry.seed})`;
 }
@@ -80,7 +85,7 @@ function replayEntry(entry) {
   if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
     return { ok: false, reason: 'entry is not an object' };
   }
-  if (entry.mode !== 'tower' && entry.mode !== 'daily') {
+  if (entry.mode !== 'tower' && entry.mode !== 'daily' && entry.mode !== 'community') {
     return { ok: false, reason: `invalid mode ${JSON.stringify(entry.mode)}` };
   }
   if (entry.pass !== true) return { ok: false, reason: 'entry is not a pass' };
@@ -95,6 +100,14 @@ function replayEntry(entry) {
   if (entry.mode === 'daily' && (entry.floor < 1 || entry.floor > 10 || entry.difficulty < 1 || entry.difficulty > 10)) {
     return { ok: false, reason: 'daily floor/difficulty outside 1..10' };
   }
+  if (entry.mode === 'community') {
+    if (typeof entry.slug !== 'string' || entry.slug.trim() === '') {
+      return { ok: false, reason: 'missing community slug' };
+    }
+    if (entry.difficulty < 1 || entry.difficulty > 10) {
+      return { ok: false, reason: 'community difficulty outside 1..10' };
+    }
+  }
   if (typeof entry.submission !== 'string' || entry.submission.trim() === '') {
     return { ok: false, reason: 'empty submission' };
   }
@@ -102,18 +115,43 @@ function replayEntry(entry) {
     return { ok: false, reason: 'score is not a number or null' };
   }
 
-  const family = findFamily(entry.family);
-  if (!family) return { ok: false, reason: `unknown family ${JSON.stringify(entry.family)}` };
-
   let problem;
-  try {
-    problem = family.generate({ seed: entry.seed, difficulty: entry.difficulty });
-  } catch (err) {
-    return { ok: false, reason: `generator failed: ${err && err.message ? err.message : String(err)}` };
+  if (entry.mode === 'community') {
+    // Community entries replay from the curated pack named by the slug, at the
+    // recorded difficulty; the seed must be the wing's deterministic seed.
+    const slug = entry.slug.trim();
+    const packs = community.loadPacks();
+    const pack = packs instanceof Map ? packs.get(slug) : (packs && typeof packs.get === 'function' ? packs.get(slug) : null);
+    if (!pack) return { ok: false, reason: `unknown community floor ${JSON.stringify(slug)}` };
+    const expectedSeed = community.fnv1a(`${slug}:community`);
+    if (entry.seed !== expectedSeed) {
+      return { ok: false, reason: `seed ${entry.seed} does not match community floor ${slug} (expected ${expectedSeed})` };
+    }
+    const familyId = community.familyForType(pack.type);
+    if (entry.family !== familyId) {
+      return { ok: false, reason: `family ${JSON.stringify(entry.family)} does not match community floor type ${JSON.stringify(pack.type)}` };
+    }
+    try {
+      problem = community.buildCommunityProblem(pack, entry.difficulty, entry.seed);
+    } catch (err) {
+      return { ok: false, reason: `community floor builder failed: ${err && err.message ? err.message : String(err)}` };
+    }
+  } else {
+    const family = findFamily(entry.family);
+    if (!family) return { ok: false, reason: `unknown family ${JSON.stringify(entry.family)}` };
+    try {
+      problem = family.generate({ seed: entry.seed, difficulty: entry.difficulty });
+    } catch (err) {
+      return { ok: false, reason: `generator failed: ${err && err.message ? err.message : String(err)}` };
+    }
   }
+  const verifyTarget = entry.mode === 'community'
+    ? findFamily(community.familyForType((community.loadPacks().get(entry.slug.trim()) || {}).type))
+    : findFamily(entry.family);
+  if (!verifyTarget) return { ok: false, reason: 'verifier family unavailable' };
   let verdict;
   try {
-    verdict = family.verify(problem, { text: entry.submission, files: null });
+    verdict = verifyTarget.verify(problem, { text: entry.submission, files: null });
   } catch (err) {
     return { ok: false, reason: `verifier threw: ${err && err.message ? err.message : String(err)}` };
   }
@@ -134,8 +172,8 @@ function replayEntry(entry) {
 }
 
 function claimEntryFrom(record) {
-  const mode = record.mode === 'daily' ? 'daily' : 'tower';
-  return {
+  const mode = record.mode === 'daily' ? 'daily' : record.mode === 'community' ? 'community' : 'tower';
+  const entry = {
     utc: record.utc,
     mode,
     family: record.family,
@@ -147,6 +185,11 @@ function claimEntryFrom(record) {
     score: Number.isFinite(record.score) ? record.score : null,
     submission: record.submission,
   };
+  if (mode === 'community') {
+    entry.slug = typeof record.slug === 'string' ? record.slug : '';
+    entry.author = typeof record.author === 'string' ? record.author : '';
+  }
+  return entry;
 }
 
 // ---------------------------------------------------------------------------
@@ -196,9 +239,21 @@ function buildClaim(opts) {
   dailies.sort((a, b) => (utcValue(b.rec.utc) - utcValue(a.rec.utc)) || (b.index - a.index));
   const dailyPicked = dailies.slice(0, DAILY_LIMIT).map((x) => x.rec);
 
+  // Community: the most recent passing wing clears with a non-empty submission.
+  const communities = [];
+  records.forEach((rec, index) => {
+    if (rec.mode !== 'community' || rec.pass !== true) return;
+    if (typeof rec.submission !== 'string' || rec.submission.trim() === '') return;
+    if (typeof rec.utc !== 'string' || !rec.utc) return;
+    communities.push({ rec, index });
+  });
+  communities.sort((a, b) => (utcValue(b.rec.utc) - utcValue(a.rec.utc)) || (b.index - a.index));
+  const communityPicked = communities.slice(0, COMMUNITY_LIMIT).map((x) => x.rec);
+
   const candidates = [];
   for (const floor of towerFloors) candidates.push(claimEntryFrom(towerByFloor.get(floor)));
   for (const rec of dailyPicked) candidates.push(claimEntryFrom(rec));
+  for (const rec of communityPicked) candidates.push(claimEntryFrom(rec));
 
   const entries = [];
   for (const entry of candidates.slice(0, MAX_ENTRIES)) {

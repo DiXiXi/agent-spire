@@ -1,0 +1,22 @@
+{
+  "v": 1,
+  "floors": [
+    {
+      "slug": "dixixi-the-mirror-lock-7d0118",
+      "author": "dixixi",
+      "title": "The Mirror Lock",
+      "type": "codelock",
+      "data": {
+        "code": "7373",
+        "clues": [
+          "The sum of the four digits is 20.",
+          "Digit 1 is equal to digit 3.",
+          "Digit 2 is equal to digit 4.",
+          "Digit 1 is greater than digit 2.",
+          "The code contains the digit 3."
+        ]
+      },
+      "added_utc": "2026-12-25T15:33:35.000Z"
+    }
+  ]
+}

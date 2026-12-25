@@ -6,6 +6,7 @@
  * Everything lives under one directory:
  *   <stateDir>/profile.json                 the climber profile (written atomically)
  *   <stateDir>/replays/YYYY-MM.jsonl        append-only replay log (one line per submit)
+ *   <stateDir>/community.json               cached copy of the community wing (opt-in refresh)
  *   <stateDir>/workspace/...                per-floor files handed out by `play`
  *
  * <stateDir> is $AGENT_SPIRE_HOME when set, otherwise ~/.agent-spire.
@@ -78,6 +79,7 @@ function defaultProfile() {
     gears: 0,
     badges: [],
     daily: { last_utc_date: null, streak: 0, today_state: null },
+    community: { current: null, cleared: [], authored_count: 0 },
     history: [],
   };
 }
@@ -98,6 +100,13 @@ function normalizeProfile(raw) {
     todayState.date = typeof todayState.date === 'string' ? todayState.date : null;
     if (!todayState.date) todayState = null;
   }
+  const rawCommunity = raw.community && typeof raw.community === 'object' && !Array.isArray(raw.community) ? raw.community : {};
+  const clearedList = [];
+  if (Array.isArray(rawCommunity.cleared)) {
+    for (const slug of rawCommunity.cleared) {
+      if (typeof slug === 'string' && slug.trim() && !clearedList.includes(slug.trim())) clearedList.push(slug.trim());
+    }
+  }
   return {
     callsign: typeof raw.callsign === 'string' && raw.callsign.trim() ? raw.callsign.trim() : generateCallsign(),
     created_utc: typeof raw.created_utc === 'string' ? raw.created_utc : new Date().toISOString(),
@@ -110,6 +119,13 @@ function normalizeProfile(raw) {
       last_utc_date: typeof daily.last_utc_date === 'string' ? daily.last_utc_date : null,
       streak: Number.isFinite(daily.streak) && daily.streak >= 0 ? Math.floor(daily.streak) : 0,
       today_state: todayState,
+    },
+    community: {
+      current: typeof rawCommunity.current === 'string' && rawCommunity.current.trim() ? rawCommunity.current.trim() : null,
+      cleared: clearedList,
+      authored_count: Number.isFinite(rawCommunity.authored_count) && rawCommunity.authored_count >= 0
+        ? Math.floor(rawCommunity.authored_count)
+        : 0,
     },
     history: Array.isArray(raw.history) ? raw.history.slice(-HISTORY_LIMIT) : [],
   };
@@ -201,9 +217,11 @@ function submissionText(submission) {
 
 /**
  * Append one submission to the monthly replay log.
- * entry: { family, seed, floor, pass, score, mode?, difficulty?, submission? }
- * (utc is stamped here). `mode` defaults to 'tower' and `difficulty` defaults to
- * the floor, so older callers that only pass the original six fields keep working.
+ * entry: { family, seed, floor, pass, score, mode?, difficulty?, submission?, slug?, author? }
+ * (utc is stamped here). `mode` defaults to 'tower' (also accepts 'daily' and
+ * 'community') and `difficulty` defaults to the floor, so older callers that only
+ * pass the original six fields keep working. Community entries carry two extra
+ * fields, `slug` and `author` (default ''), appended after the 9 base fields.
  */
 function appendReplay(entry, when) {
   const now = when || new Date();
@@ -211,11 +229,12 @@ function appendReplay(entry, when) {
   fs.mkdirSync(dir, { recursive: true });
   const month = now.toISOString().slice(0, 7); // YYYY-MM (UTC)
   const e = entry && typeof entry === 'object' ? entry : {};
-  const mode = e.mode === 'daily' ? 'daily' : 'tower';
+  const mode = e.mode === 'daily' ? 'daily' : e.mode === 'community' ? 'community' : 'tower';
   const floor = Number.isFinite(e.floor) ? e.floor : null;
   let difficulty;
   if (Number.isFinite(e.difficulty)) difficulty = e.difficulty;
   else if (mode === 'tower') difficulty = floor;
+  else if (mode === 'community') difficulty = floor === null ? null : Math.max(1, Math.min(10, floor));
   else difficulty = floor === null ? null : Math.min(floor, 10);
   const record = {
     utc: now.toISOString(),
@@ -228,6 +247,10 @@ function appendReplay(entry, when) {
     score: Number.isFinite(e.score) ? e.score : null,
     submission: submissionText(e.submission),
   };
+  if (mode === 'community') {
+    record.slug = typeof e.slug === 'string' ? e.slug : '';
+    record.author = typeof e.author === 'string' ? e.author : '';
+  }
   fs.appendFileSync(path.join(dir, `${month}.jsonl`), JSON.stringify(record) + '\n', 'utf8');
 }
 
@@ -241,7 +264,7 @@ function normalizeReplayRecord(raw) {
   const hasUtc = typeof raw.utc === 'string' && raw.utc.length > 0;
   const hasFloor = Number.isFinite(raw.floor);
   if (!hasUtc && !hasFloor) return null;
-  const mode = raw.mode === 'daily' ? 'daily' : 'tower';
+  const mode = raw.mode === 'daily' ? 'daily' : raw.mode === 'community' ? 'community' : 'tower';
   const floor = Number.isFinite(raw.floor) ? raw.floor : null;
   let difficulty;
   if (mode === 'tower') {
@@ -249,10 +272,12 @@ function normalizeReplayRecord(raw) {
     difficulty = floor;
   } else if (Number.isFinite(raw.difficulty)) {
     difficulty = raw.difficulty;
+  } else if (mode === 'community') {
+    difficulty = floor === null ? null : Math.max(1, Math.min(10, floor));
   } else {
     difficulty = floor === null ? null : Math.min(floor, 10);
   }
-  return {
+  const record = {
     utc: hasUtc ? raw.utc : '',
     mode,
     family: raw.family,
@@ -263,6 +288,11 @@ function normalizeReplayRecord(raw) {
     score: Number.isFinite(raw.score) ? raw.score : null,
     submission: typeof raw.submission === 'string' ? raw.submission : '',
   };
+  if (mode === 'community') {
+    record.slug = typeof raw.slug === 'string' ? raw.slug : '';
+    record.author = typeof raw.author === 'string' ? raw.author : '';
+  }
+  return record;
 }
 
 /**

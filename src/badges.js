@@ -41,6 +41,11 @@ const BADGES = [
     name: 'Architect of the Minus',
     hint: 'Find what lives below floor zero.',
   },
+  {
+    id: 'FLOORWRIGHT',
+    name: 'Floorwright',
+    hint: 'Have one of your authored floors accepted into the wing.',
+  },
 ];
 
 const CONDITIONS = {
@@ -52,6 +57,9 @@ const CONDITIONS = {
   // Never auto-awarded by evaluate(): the basement itself grants this badge
   // when its challenge is solved, so the badge IS the completion marker.
   ARCHITECT_OF_MINUS: () => false,
+  // Never auto-awarded by evaluate(): `agent-spire author` grants this once the
+  // badge sync sees an accepted floor in the wing attributed to this callsign.
+  FLOORWRIGHT: () => false,
 };
 
 const BY_ID = {};

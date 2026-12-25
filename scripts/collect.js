@@ -2,12 +2,19 @@
 'use strict';
 
 /**
- * Owner-side leaderboard collector (M3).
+ * Owner-side leaderboard collector (M3 + M4).
  *
  * Reads "score: <callsign>" GitHub Issues from DiXiXi/agent-spire, parses each
  * issue body as a claim JSON package, re-verifies every submitted solution
- * locally from { family, seed, difficulty, submission } and writes the verified
+ * locally from { family, seed, difficulty, submission } (community-mode entries
+ * are regenerated from the curated pack named by `slug`) and writes the verified
  * standings to docs/leaderboard.json (the static page next to it renders it).
+ *
+ * M4 additions: each row carries `community_score` (verified community entries),
+ * and a ROYALTIES ledger (author -> gears, +2 per verified community clear by
+ * another callsign) is printed to stdout. Online runs refresh
+ * community/floors.json into the state-dir cache; AGENT_SPIRE_OFFLINE=1 skips
+ * the refresh and the royalties ledger with a note.
  *
  * Usage:
  *   node scripts/collect.js [--dry-run]
@@ -27,11 +34,13 @@ const https = require('https');
 const { spawnSync } = require('child_process');
 
 const families = require('../src/floors');
+const community = require('../src/community');
 
 const DEFAULT_REPO = 'DiXiXi/agent-spire';
 const MAX_ENTRIES = 8;
 const NETWORK_TIMEOUT_MS = 10000;
 const MAX_PAGES = 20;
+const ROYALTY_GEARS = 2; // per verified community clear by another callsign
 const OUTPUT_FILE = path.join(__dirname, '..', 'docs', 'leaderboard.json');
 const NOTE = 'All identities are self-reported; floor clears are replay-verified.';
 
@@ -232,10 +241,17 @@ function findFamily(id) {
  * Replay one entry: regenerate the problem from { family, seed, difficulty }
  * and re-run verify() on the submitted text. Requires pass, matching score,
  * and for tower entries difficulty === floor.
+ *
+ * Community entries (mode 'community') also carry `slug` (the curated floor) and
+ * `author`; they are regenerated from the community pack named by `slug` at the
+ * recorded difficulty and must carry the seed FNV-1a(`${slug}:community`).
+ * `communityPacks` is an optional Map(slug -> pack) from community/floors.json.
  */
-function replayEntry(entry) {
+function replayEntry(entry, communityPacks) {
   if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return { ok: false, reason: 'entry is not an object' };
-  if (entry.mode !== 'tower' && entry.mode !== 'daily') return { ok: false, reason: `invalid mode ${JSON.stringify(entry.mode)}` };
+  if (entry.mode !== 'tower' && entry.mode !== 'daily' && entry.mode !== 'community') {
+    return { ok: false, reason: `invalid mode ${JSON.stringify(entry.mode)}` };
+  }
   if (entry.pass !== true) return { ok: false, reason: 'entry is not a pass' };
   if (typeof entry.utc !== 'string' || !entry.utc) return { ok: false, reason: 'missing utc' };
   if (typeof entry.family !== 'string' || !entry.family) return { ok: false, reason: 'missing family' };
@@ -248,18 +264,44 @@ function replayEntry(entry) {
   if (entry.mode === 'daily' && (entry.floor < 1 || entry.floor > 10 || entry.difficulty < 1 || entry.difficulty > 10)) {
     return { ok: false, reason: 'daily floor/difficulty outside 1..10' };
   }
+  if (entry.mode === 'community') {
+    if (typeof entry.slug !== 'string' || !entry.slug.trim()) return { ok: false, reason: 'missing community slug' };
+    if (entry.difficulty < 1 || entry.difficulty > 10) return { ok: false, reason: 'community difficulty outside 1..10' };
+  }
   if (typeof entry.submission !== 'string' || entry.submission.trim() === '') return { ok: false, reason: 'empty submission' };
   if (entry.score !== null && entry.score !== undefined && !Number.isFinite(entry.score)) {
     return { ok: false, reason: 'score is not a number or null' };
   }
-  const family = findFamily(entry.family);
-  if (!family) return { ok: false, reason: `unknown family ${JSON.stringify(entry.family)}` };
 
+  let family;
   let problem;
-  try {
-    problem = family.generate({ seed: entry.seed, difficulty: entry.difficulty });
-  } catch (err) {
-    return { ok: false, reason: `generator failed: ${err && err.message ? err.message : String(err)}` };
+  if (entry.mode === 'community') {
+    const slug = entry.slug.trim();
+    const pack = communityPacks && typeof communityPacks.get === 'function' ? communityPacks.get(slug) : null;
+    if (!pack) return { ok: false, reason: `unknown community floor ${JSON.stringify(slug)}` };
+    const expectedSeed = community.fnv1a(`${slug}:community`);
+    if (entry.seed !== expectedSeed) {
+      return { ok: false, reason: `seed ${entry.seed} does not match community floor ${slug} (expected ${expectedSeed})` };
+    }
+    const familyId = community.familyForType(pack.type);
+    family = findFamily(familyId);
+    if (!family) return { ok: false, reason: `unknown family ${JSON.stringify(entry.family)}` };
+    if (entry.family !== family.id) {
+      return { ok: false, reason: `family ${JSON.stringify(entry.family)} does not match community floor type ${JSON.stringify(pack.type)}` };
+    }
+    try {
+      problem = community.buildCommunityProblem(pack, entry.difficulty, entry.seed);
+    } catch (err) {
+      return { ok: false, reason: `community floor builder failed: ${err && err.message ? err.message : String(err)}` };
+    }
+  } else {
+    family = findFamily(entry.family);
+    if (!family) return { ok: false, reason: `unknown family ${JSON.stringify(entry.family)}` };
+    try {
+      problem = family.generate({ seed: entry.seed, difficulty: entry.difficulty });
+    } catch (err) {
+      return { ok: false, reason: `generator failed: ${err && err.message ? err.message : String(err)}` };
+    }
   }
   let verdict;
   try {
@@ -288,35 +330,42 @@ function replayEntry(entry) {
 
 function briefEntry(entry, index) {
   const where = entry && typeof entry === 'object'
-    ? `${entry.mode === 'tower' ? 'tower' : 'daily'} floor ${entry.floor}`
+    ? entry.mode === 'community'
+      ? `community ${typeof entry.slug === 'string' ? entry.slug : '?'}`
+      : `${entry.mode === 'tower' ? 'tower' : 'daily'} floor ${entry.floor}`
     : 'entry';
   return `entry ${index + 1} (${where})`;
 }
 
 /**
  * Verify a whole claim (all-or-nothing) and compute its leaderboard stats.
+ * opts: { community?: Map(slug -> pack) } - packs from community/floors.json,
+ * needed for mode 'community' entries.
  * Returns { ok, reasons } on failure or
- * { ok: true, max_floor, daily_score, verified_gears, last_seen } on success.
+ * { ok: true, max_floor, daily_score, community_score, verified_gears, last_seen, community_slugs } on success.
  */
-function verifyClaim(claim) {
+function verifyClaim(claim, opts) {
   if (!Array.isArray(claim.entries) || claim.entries.length === 0) {
     return { ok: false, reasons: ['no entries'] };
   }
   if (claim.entries.length > MAX_ENTRIES) {
     return { ok: false, reasons: [`too many entries (${claim.entries.length} > ${MAX_ENTRIES})`] };
   }
+  const communityPacks = opts && opts.community instanceof Map ? opts.community : new Map();
   const reasons = [];
   let maxFloor = 0;
   let dailyScore = 0;
+  let communityScore = 0;
   let verifiedGears = 0;
   let lastSeen = '';
   let lastSeenMs = -Infinity;
+  const communitySlugs = [];
 
   for (let i = 0; i < claim.entries.length; i++) {
     const entry = claim.entries[i];
     let res;
     try {
-      res = replayEntry(entry);
+      res = replayEntry(entry, communityPacks);
     } catch (err) {
       res = { ok: false, reason: `replay threw: ${err && err.message ? err.message : String(err)}` };
     }
@@ -324,14 +373,21 @@ function verifyClaim(claim) {
       reasons.push(`${briefEntry(entry, i)}: ${res.reason}`);
       continue;
     }
-    let gear = 10;
-    if (typeof res.par === 'number' && Number.isFinite(res.par)
-      && typeof res.score === 'number' && Number.isFinite(res.score)) {
-      gear += Math.min(10, Math.max(0, res.par - res.score));
+    if (entry.mode === 'community') {
+      // Community clears pay a flat +10 gears (no par bonus); they do not count as tower floors.
+      verifiedGears += 10;
+      communityScore += 1;
+      communitySlugs.push(entry.slug.trim());
+    } else {
+      let gear = 10;
+      if (typeof res.par === 'number' && Number.isFinite(res.par)
+        && typeof res.score === 'number' && Number.isFinite(res.score)) {
+        gear += Math.min(10, Math.max(0, res.par - res.score));
+      }
+      verifiedGears += gear;
+      if (entry.mode === 'tower') maxFloor = Math.max(maxFloor, entry.floor);
+      else dailyScore += 1;
     }
-    verifiedGears += gear;
-    if (entry.mode === 'tower') maxFloor = Math.max(maxFloor, entry.floor);
-    else dailyScore += 1;
     const ms = utcValue(entry.utc);
     if (lastSeen === '' || ms > lastSeenMs) {
       lastSeen = entry.utc;
@@ -339,7 +395,48 @@ function verifyClaim(claim) {
     }
   }
   if (reasons.length > 0) return { ok: false, reasons };
-  return { ok: true, max_floor: maxFloor, daily_score: dailyScore, verified_gears: verifiedGears, last_seen: lastSeen };
+  return {
+    ok: true,
+    max_floor: maxFloor,
+    daily_score: dailyScore,
+    community_score: communityScore,
+    verified_gears: verifiedGears,
+    last_seen: lastSeen,
+    community_slugs: communitySlugs,
+  };
+}
+
+/**
+ * Royalties ledger: +2 gears to the author of each verified community floor for
+ * every clear by another callsign. `verifiedRows` = [{ callsign, community_slugs }].
+ * Returns Map(author -> gears).
+ */
+function computeRoyalties(verifiedRows, communityMap) {
+  const totals = new Map();
+  const map = communityMap instanceof Map ? communityMap : new Map();
+  for (const row of Array.isArray(verifiedRows) ? verifiedRows : []) {
+    if (!row || typeof row.callsign !== 'string') continue;
+    const slugs = Array.isArray(row.community_slugs) ? row.community_slugs : [];
+    for (const slug of slugs) {
+      const pack = map.get(slug);
+      if (!pack || typeof pack.author !== 'string' || !pack.author) continue;
+      if (pack.author === row.callsign) continue; // no royalties for clearing your own floor
+      totals.set(pack.author, (totals.get(pack.author) || 0) + ROYALTY_GEARS);
+    }
+  }
+  return totals;
+}
+
+function formatRoyalties(totals, note) {
+  if (note) return note;
+  const lines = ['ROYALTIES (ledger only; +2 gears per verified community clear by another callsign)'];
+  const authors = Array.from(totals.keys()).sort();
+  if (authors.length === 0) {
+    lines.push('  (none - no verified community clears by other callsigns)');
+  } else {
+    for (const author of authors) lines.push(`  ${author}  ${totals.get(author)} gears`);
+  }
+  return lines.join('\n');
 }
 
 function claimBadges(claim) {
@@ -353,9 +450,9 @@ function claimBadges(claim) {
 // ---------------------------------------------------------------------------
 
 function formatTable(rows) {
-  const header = ['RANK', 'CALLSIGN', 'MAX_FLOOR', 'DAILY', 'BADGES', 'GEARS', 'LAST_SEEN', 'MODEL', 'HARNESS'];
+  const header = ['RANK', 'CALLSIGN', 'MAX_FLOOR', 'DAILY', 'COMMUNITY', 'BADGES', 'GEARS', 'LAST_SEEN', 'MODEL', 'HARNESS'];
   const data = rows.map((r) => [
-    r.rank, r.callsign, r.max_floor, r.daily_score, r.badges_count, r.verified_gears, r.last_seen, r.model, r.harness,
+    r.rank, r.callsign, r.max_floor, r.daily_score, r.community_score, r.badges_count, r.verified_gears, r.last_seen, r.model, r.harness,
   ].map((v) => (v === undefined || v === null || v === '' ? '-' : String(v))));
   const widths = header.map((h, i) => Math.max(h.length, ...data.map((row) => row[i].length)));
   const fmt = (cells) => cells.map((c, i) => c.padEnd(widths[i])).join('  ').trimEnd();
@@ -378,6 +475,7 @@ async function main(argv) {
   const token = getToken();
   if (!token) {
     console.log('no token: cannot fetch issues');
+    if (envFlag('AGENT_SPIRE_OFFLINE')) console.log('ROYALTIES: skipped (AGENT_SPIRE_OFFLINE is set)');
     return 0;
   }
 
@@ -422,11 +520,35 @@ async function main(argv) {
   }
 
   const rows = [];
+  const verifiedForRoyalties = [];
+  // Community packs power both community-mode replay verification and the royalties
+  // ledger. Online runs refresh community/floors.json (cached under the state dir);
+  // AGENT_SPIRE_OFFLINE=1 skips the refresh and the royalties ledger (with a note).
+  const offline = envFlag('AGENT_SPIRE_OFFLINE');
+  let packs = [];
+  let royaltiesNote = null;
+  if (offline) {
+    packs = community.loadPacks();
+    royaltiesNote = 'ROYALTIES: skipped (AGENT_SPIRE_OFFLINE is set)';
+  } else {
+    let refreshed = null;
+    try {
+      refreshed = await community.refreshCommunity();
+    } catch (_) {
+      refreshed = null;
+    }
+    packs = refreshed && refreshed.ok ? refreshed.packs : community.loadPacks();
+  }
+  const communityMap = new Map();
+  for (const pack of packs) {
+    if (pack && typeof pack.slug === 'string' && pack.slug) communityMap.set(pack.slug, pack);
+  }
+
   for (const [callsign, item] of byCallsign) {
     const claim = item.claim;
     let verified;
     try {
-      verified = verifyClaim(claim);
+      verified = verifyClaim(claim, { community: communityMap });
     } catch (err) {
       verified = { ok: false, reasons: [`verification threw: ${err && err.message ? err.message : String(err)}`] };
     }
@@ -442,12 +564,15 @@ async function main(argv) {
       harness: typeof claim.harness === 'string' ? claim.harness : '',
       max_floor: verified.max_floor,
       daily_score: verified.daily_score,
+      community_score: verified.community_score,
       badges,
       badges_count: badges.length,
       last_seen: verified.last_seen,
       verified_gears: verified.verified_gears,
     });
+    verifiedForRoyalties.push({ callsign, community_slugs: verified.community_slugs });
   }
+  const royaltyTotals = computeRoyalties(verifiedForRoyalties, communityMap);
 
   // Rank: max_floor desc, then verified_gears desc; stable tie-breakers below.
   rows.sort((a, b) => {
@@ -473,6 +598,8 @@ async function main(argv) {
     console.log(`Verified leaderboard (${rows.length} ${rows.length === 1 ? 'entry' : 'entries'}):`);
     console.log(formatTable(rows));
   }
+  console.log('');
+  console.log(formatRoyalties(royaltyTotals, royaltiesNote));
 
   if (dryRun) {
     console.log(`Dry run: ${OUTPUT_FILE} not written.`);
@@ -503,4 +630,12 @@ if (require.main === module) {
     });
 }
 
-module.exports = { parseClaimBody, verifyClaim, replayEntry, formatTable, main };
+module.exports = {
+  parseClaimBody,
+  verifyClaim,
+  replayEntry,
+  computeRoyalties,
+  formatRoyalties,
+  formatTable,
+  main,
+};

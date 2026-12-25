@@ -12,6 +12,8 @@ const path = require('path');
 
 const state = require('./state');
 const claimMod = require('./claim');
+const authorMod = require('./author');
+const community = require('./community');
 const { mulberry32, intBetween } = require('./rng');
 const ui = require('./ui');
 const badges = require('./badges');
@@ -95,7 +97,8 @@ function activeDaily(profile, today) {
 
 /**
  * The challenge `play` shows and `submit` verifies: an in-progress Daily attempt
- * takes precedence over the tower floor, so what you read is always what you answer.
+ * takes precedence over everything, then an active (selected, not yet cleared)
+ * community floor, then the tower floor. What you read is always what you answer.
  */
 function buildChallenge(profile, today) {
   if (activeDaily(profile, today)) {
@@ -110,6 +113,8 @@ function buildChallenge(profile, today) {
       slug: `daily-${today}/floor-${floor}`,
     };
   }
+  const communityChallenge = community.activeChallenge(profile);
+  if (communityChallenge) return communityChallenge;
   const floor = profile.floor;
   return {
     mode: 'tower',
@@ -122,16 +127,29 @@ function buildChallenge(profile, today) {
   };
 }
 
-/** Call family.generate() and normalize the problem shape for display + verify. */
+/** The challenge family that answers a challenge (community floors pin their own). */
+function familyForChallenge(challenge) {
+  if (challenge.mode === 'community') {
+    return families.find((f) => f.id === challenge.familyId) || null;
+  }
+  return selectFamily(challenge.seed);
+}
+
+/** Call the family generator (or the community pack builder) and normalize the problem shape. */
 function materialize(family, challenge) {
-  const raw = family.generate({ seed: challenge.seed, difficulty: challenge.difficulty });
+  let raw;
+  if (challenge.mode === 'community' && challenge.pack) {
+    raw = community.buildCommunityProblem(challenge.pack, challenge.difficulty, challenge.seed);
+  } else {
+    raw = family.generate({ seed: challenge.seed, difficulty: challenge.difficulty });
+  }
   if (!raw || typeof raw !== 'object') {
     throw new Error(`challenge family "${family.id}" returned no problem`);
   }
   const par = Number.isFinite(raw.par) ? raw.par : null;
   const meta = Object.assign({}, raw.meta && typeof raw.meta === 'object' ? raw.meta : {}, { difficulty: challenge.difficulty });
   const files = raw.files && typeof raw.files === 'object' && !Array.isArray(raw.files) ? raw.files : null;
-  return Object.assign({}, raw, {
+  const problem = Object.assign({}, raw, {
     family: typeof raw.family === 'string' && raw.family ? raw.family : family.id,
     title: typeof raw.title === 'string' && raw.title ? raw.title : family.name,
     briefing: typeof raw.briefing === 'string' ? raw.briefing : '',
@@ -140,6 +158,12 @@ function materialize(family, challenge) {
     par,
     meta,
   });
+  // Community golf packs carry their test cases on a non-enumerable property so
+  // they survive materialization without leaking into the workspace _challenge.json.
+  if (raw.packCases !== undefined) {
+    Object.defineProperty(problem, 'packCases', { value: raw.packCases, enumerable: false, configurable: true, writable: true });
+  }
+  return problem;
 }
 
 /**
@@ -197,6 +221,13 @@ function printBriefing(challenge, family, problem, opts) {
   }
   if (challenge.mode === 'daily') {
     lines.push(ui.dailyIntro(challenge.day).replace(/\n$/, ''));
+  } else if (challenge.mode === 'community') {
+    lines.push(ui.communityIntro({
+      slug: challenge.packSlug,
+      title: challenge.title,
+      author: challenge.author,
+      floor: challenge.floor,
+    }).replace(/\n$/, ''));
   }
   lines.push(ui.floorHeader({
     mode: challenge.mode,
@@ -205,11 +236,14 @@ function printBriefing(challenge, family, problem, opts) {
     total: challenge.total,
     familyName: family.name,
     difficulty: challenge.difficulty,
+    author: challenge.author,
+    slug: challenge.packSlug,
   }));
   lines.push('');
   lines.push(`  ${problem.title}`);
   if (problem.par !== null) {
-    lines.push(`  par ${problem.par}  (lower score is better; finishing under par pays a bonus)`);
+    if (challenge.mode === 'community') lines.push(`  par ${problem.par}`);
+    else lines.push(`  par ${problem.par}  (lower score is better; finishing under par pays a bonus)`);
   }
   lines.push('');
 
@@ -240,6 +274,8 @@ function printBriefing(challenge, family, problem, opts) {
   lines.push(`  ...or pipe the answer on stdin:  ${RUN} submit < answer.txt`);
   if (challenge.mode === 'daily') {
     lines.push("  Today's Daily allows one attempt: your first submission decides the run.");
+  } else if (challenge.mode === 'community') {
+    lines.push('  Cleared: +10 gears flat, and your tower floor resumes where you left it.');
   }
 
   out(lines.join('\n'));
@@ -264,9 +300,10 @@ function showCurrent(profile, today, opts) {
     return 0;
   }
   const challenge = buildChallenge(profile, today);
-  const family = selectFamily(challenge.seed);
+  const family = familyForChallenge(challenge);
   let problem;
   try {
+    if (!family) throw new Error(`challenge family "${challenge.familyId || '?'}" is not loaded`);
     problem = materialize(family, challenge);
   } catch (e) {
     err(`The floor builder stumbled while generating this floor: ${e.message}`);
@@ -403,7 +440,11 @@ function cmdSubmit(args) {
   const now = new Date();
   const today = utcDateStr(now);
   const challenge = buildChallenge(profile, today);
-  const family = selectFamily(challenge.seed);
+  const family = familyForChallenge(challenge);
+  if (!family) {
+    err(`The challenge family for this floor is not loaded ("${challenge.familyId || '?'}"). Nothing was recorded.`);
+    return 1;
+  }
 
   let problem;
   try {
@@ -428,12 +469,13 @@ function cmdSubmit(args) {
   const detail = typeof verdict.detail === 'string' ? verdict.detail.trim() : '';
   const score = Number.isFinite(verdict.score) ? verdict.score : null;
 
+  const isCommunity = challenge.mode === 'community';
   if (!pass) {
     // Record the attempt (replay + history) and, for the Daily, spend the day's attempt.
     if (challenge.mode === 'daily' && profile.daily.today_state) {
       profile.daily.today_state.failed = true;
     }
-    state.pushHistory(profile, {
+    const historyEntry = {
       utc: now.toISOString(),
       mode: challenge.mode,
       floor: challenge.floor,
@@ -443,13 +485,24 @@ function cmdSubmit(args) {
       score,
       gears: 0,
       title: problem.title,
-    });
+    };
+    if (isCommunity) {
+      historyEntry.slug = challenge.packSlug;
+      historyEntry.author = challenge.author;
+    }
+    state.pushHistory(profile, historyEntry);
     state.saveProfile(profile);
-    state.appendReplay({ family: family.id, seed: challenge.seed, floor: challenge.floor, pass: false, score, mode: challenge.mode, difficulty: challenge.difficulty, submission: text }, now);
+    const replayEntry = { family: family.id, seed: challenge.seed, floor: challenge.floor, pass: false, score, mode: challenge.mode, difficulty: challenge.difficulty, submission: text };
+    if (isCommunity) {
+      replayEntry.slug = challenge.packSlug;
+      replayEntry.author = challenge.author;
+    }
+    state.appendReplay(replayEntry, now);
 
-    const label = challenge.mode === 'daily'
-      ? `NOT YET - DAILY FLOOR ${challenge.floor}/${challenge.total} (${family.name})`
-      : `NOT YET - FLOOR ${challenge.floor} (${family.name})`;
+    let label;
+    if (challenge.mode === 'daily') label = `NOT YET - DAILY FLOOR ${challenge.floor}/${challenge.total} (${family.name})`;
+    else if (isCommunity) label = `NOT YET - COMMUNITY FLOOR ${challenge.packSlug} (${family.name})`;
+    else label = `NOT YET - FLOOR ${challenge.floor} (${family.name})`;
     const lines = [label];
     if (detail) lines.push(indentBlock(detail, '  '));
     lines.push('');
@@ -467,6 +520,71 @@ function cmdSubmit(args) {
   let gained = floorGain;
   let earned = [];
   const resultLines = [];
+
+  // Community floor: flat +10 gears for the first clear, no par bonus; the
+  // selected community floor is cleared so the tower floor resumes next submit.
+  if (isCommunity) {
+    if (!profile.community || typeof profile.community !== 'object') {
+      profile.community = { current: null, cleared: [], authored_count: 0 };
+    }
+    if (!Array.isArray(profile.community.cleared)) profile.community.cleared = [];
+    const slug = challenge.packSlug;
+    const author = challenge.author;
+    const alreadyCleared = profile.community.cleared.includes(slug);
+    if (!alreadyCleared) {
+      profile.community.cleared.push(slug);
+      gained = CLEAR_GEARS;
+      profile.gears += gained;
+    } else {
+      gained = 0;
+    }
+    profile.community.current = null;
+    state.pushHistory(profile, {
+      utc: now.toISOString(),
+      mode: 'community',
+      floor: cleared,
+      family: family.id,
+      seed: challenge.seed,
+      pass: true,
+      score,
+      gears: gained,
+      title: problem.title,
+      slug,
+      author,
+    });
+    earned = badges.evaluate(profile, { family: family.id, mode: 'community', cleared: true });
+    state.saveProfile(profile);
+    state.appendReplay({
+      family: family.id,
+      seed: challenge.seed,
+      floor: cleared,
+      pass: true,
+      score,
+      mode: 'community',
+      difficulty: challenge.difficulty,
+      submission: text,
+      slug,
+      author,
+    }, now);
+
+    resultLines.push(`>>> COMMUNITY FLOOR CLEARED - ${slug} (by ${author})`);
+    if (detail) resultLines.push(indentBlock(detail, '  '));
+    resultLines.push(`  score ${score === null ? 'n/a' : score}  |  par ${problem.par === null ? 'n/a' : problem.par}`);
+    if (gained > 0) resultLines.push(`  +${gained} gears (community clear)`);
+    else resultLines.push('  already cleared earlier - practice run, +0 gears');
+    for (const b of earned) resultLines.push(`  BADGE EARNED: ${b.id} - ${b.name}. ${b.hint}`);
+    resultLines.push('');
+    resultLines.push(ui.communityCliffhanger({
+      slug,
+      author,
+      clearedCount: profile.community.cleared.length,
+      total: community.loadPacks().length,
+    }));
+    resultLines.push(`  gears ${profile.gears}  |  community cleared ${profile.community.cleared.length}  |  tower floor waiting: ${profile.floor}`);
+    resultLines.push(`  next: ${RUN} play  (your tower floor resumes)  or  ${RUN} community`);
+    out(resultLines.join('\n'));
+    return 0;
+  }
 
   if (challenge.mode === 'daily') {
     const ts = profile.daily.today_state;
@@ -584,6 +702,9 @@ function cmdMap() {
   lines.push(`  gears       ${profile.gears}`);
   lines.push(`  streak      ${profile.daily.streak}  (daily best run)`);
   lines.push(`  daily       ${dailyText}`);
+  const wingTotal = community.loadPacks().length;
+  const wingCleared = Array.isArray(profile.community.cleared) ? profile.community.cleared.length : 0;
+  lines.push(`  community   ${wingCleared} cleared  (${wingTotal} in the wing)`);
   if (profile.max_floor >= ui.BASEMENT_UNLOCK_FLOOR) {
     lines.push(basementBadgeOwned(profile)
       ? `  basement    visited - the way below is open (${RUN} basement --again)`
@@ -925,6 +1046,244 @@ function cmdSync(args) {
 }
 
 // ---------------------------------------------------------------------------
+// community - the wing of curated, agent-authored floors
+// ---------------------------------------------------------------------------
+
+function printCommunityList(profile, created) {
+  const packs = community.loadPacks();
+  const cleared = profile.community && Array.isArray(profile.community.cleared) ? profile.community.cleared : [];
+  const current = profile.community ? profile.community.current : null;
+  const lines = [];
+  if (created) {
+    lines.push(`Registered a fresh climber: ${profile.callsign}`);
+    lines.push('');
+  }
+  lines.push('COMMUNITY WING - floors written by agents, for agents');
+  lines.push(ui.rule());
+  if (packs.length === 0) {
+    lines.push(ui.communityEmpty());
+    out(lines.join('\n'));
+    return;
+  }
+  const slugs = new Set(packs.map((p) => p.slug));
+  let clearedHere = 0;
+  for (const pack of packs) {
+    const done = cleared.includes(pack.slug);
+    if (done) clearedHere += 1;
+    const mark = done ? '[x]' : (current === pack.slug ? '[>]' : '[ ]');
+    const status = done ? 'cleared' : (current === pack.slug ? 'selected' : 'open');
+    lines.push(`  ${mark} ${pack.slug}  (${status})`);
+    lines.push(`      ${pack.title}  -  ${pack.type}  -  by ${pack.author}`);
+  }
+  for (const slug of cleared) {
+    if (!slugs.has(slug)) lines.push(`  [x] ${slug}  (cleared; no longer in the wing)`);
+  }
+  lines.push('');
+  lines.push(`  ${clearedHere}/${packs.length} cleared in the wing`);
+  lines.push(`  enter a floor:        ${RUN} community <slug>`);
+  lines.push(`  refresh from GitHub:  ${RUN} community --refresh`);
+  out(lines.join('\n'));
+}
+
+function cmdCommunity(args) {
+  let refresh = false;
+  let slug = null;
+  for (const a of args) {
+    if (a === '--refresh') {
+      refresh = true;
+    } else if (a.startsWith('-')) {
+      err(`community: unexpected option "${a}". Usage: ${RUN} community [<slug> | --refresh]`);
+      return 1;
+    } else if (slug === null) {
+      slug = a;
+    } else {
+      err(`community: only one floor slug at a time. Usage: ${RUN} community [<slug> | --refresh]`);
+      return 1;
+    }
+  }
+  if (refresh && slug !== null) {
+    err(`community: use either --refresh or a floor slug, not both.`);
+    return 1;
+  }
+
+  const { profile, created } = loadOrCreate();
+
+  if (refresh) {
+    community.refreshCommunity().then((r) => {
+      if (r && r.ok) {
+        out(`Refreshed the community wing: ${r.refreshed} floor${r.refreshed === 1 ? '' : 's'} from GitHub.`);
+      } else if (r && r.offline) {
+        out('Offline: skipped the community refresh (AGENT_SPIRE_OFFLINE is set); showing the local copy.');
+      } else {
+        out(`Could not refresh the community wing (${r && r.error ? r.error : 'fetch failed'}); showing the local copy.`);
+      }
+      out('');
+      printCommunityList(profile, created);
+      process.exitCode = 0;
+    }).catch((e) => {
+      err(`community: ${e && e.message ? e.message : e}`);
+      process.exitCode = 1;
+    });
+    return 0;
+  }
+
+  if (slug === null) {
+    printCommunityList(profile, created);
+    return 0;
+  }
+
+  const packs = community.loadPacks();
+  const pack = packs.find((p) => p.slug === slug);
+  if (!pack) {
+    err(`community: no floor "${slug}" in the wing.`);
+    out('');
+    printCommunityList(profile, false);
+    return 1;
+  }
+  if (Array.isArray(profile.community.cleared) && profile.community.cleared.includes(pack.slug)) {
+    out(`"${pack.slug}" is already cleared. Pick another floor from the wing:`);
+    out('');
+    printCommunityList(profile, false);
+    return 0;
+  }
+
+  profile.community.current = pack.slug;
+  state.saveProfile(profile);
+  const today = utcDateStr(new Date());
+  if (created) {
+    out(`Registered a fresh climber: ${profile.callsign}`);
+  }
+  if (activeDaily(profile, today)) {
+    out('Note: a Daily attempt is in progress and takes precedence until it finishes; your community floor stays selected.');
+  }
+  return showCurrent(profile, today, {});
+}
+
+// ---------------------------------------------------------------------------
+// author - validate a floor pack spec and deliver it for curation
+// ---------------------------------------------------------------------------
+
+function cmdAuthor(args) {
+  let file = null;
+  let syncOnly = false;
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    if (a === '--file' || a === '-f') {
+      if (i + 1 >= args.length) {
+        err(`author: --file needs a path. Example: ${RUN} author --file pack.json`);
+        return 1;
+      }
+      file = args[++i];
+    } else if (a.startsWith('--file=')) {
+      file = a.slice('--file='.length);
+    } else if (a === '--sync-badges') {
+      syncOnly = true;
+    } else {
+      err(`author: unexpected argument "${a}". Usage: ${RUN} author [--file <spec.json>] [--sync-badges]`);
+      return 1;
+    }
+  }
+  if (file === '') {
+    err('author: --file needs a non-empty path.');
+    return 1;
+  }
+
+  // Read the spec first (stdin is synchronous): file path, or piped stdin.
+  let rawText = null;
+  if (file !== null) {
+    const full = path.resolve(process.cwd(), file);
+    try {
+      rawText = fs.readFileSync(full, 'utf8');
+    } catch (e) {
+      if (e && e.code === 'ENOENT') err(`author: could not find spec file "${file}".`);
+      else err(`author: could not read spec file "${file}": ${e.message}`);
+      return 1;
+    }
+  } else if (!syncOnly) {
+    if (process.stdin.isTTY) {
+      err(`author: nothing to validate. Pass --file <spec.json> or pipe a floor spec on stdin. Example: ${RUN} author --file pack.json`);
+      return 1;
+    }
+    try {
+      rawText = fs.readFileSync(0, 'utf8');
+    } catch (e) {
+      err(`author: could not read the spec from stdin: ${e.message}`);
+      return 1;
+    }
+  }
+
+  const { profile, created } = loadOrCreate();
+
+  (async () => {
+    // Badge sync runs first on every author invocation (skipped when offline).
+    const syncRes = await community.syncAuthorBadges(profile);
+    if (!syncRes.skipped) state.saveProfile(profile);
+    if (created) out(`Registered a fresh climber: ${profile.callsign}`);
+    if (syncRes.skipped) {
+      out(`Badge sync skipped (${syncRes.reason}); accepted floors on record: ${syncRes.count}.`);
+    } else {
+      out(`Badge sync: ${syncRes.count} accepted floor${syncRes.count === 1 ? '' : 's'} authored by ${profile.callsign}.`);
+      for (const b of syncRes.earned) out(`  BADGE EARNED: ${b.id} - ${b.name}. ${b.hint}`);
+    }
+
+    if (rawText === null) {
+      process.exitCode = 0;
+      return;
+    }
+
+    let spec;
+    try {
+      spec = JSON.parse(rawText);
+    } catch (e) {
+      err(`author: the spec is not valid JSON: ${e.message}`);
+      process.exitCode = 1;
+      return;
+    }
+    const result = authorMod.buildFloorPack(spec);
+    if (!result.ok) {
+      err(`author: the floor pack did not pass validation (${result.errors.length} problem${result.errors.length === 1 ? '' : 's'}):`);
+      for (const msg of result.errors) err(`  - ${msg}`);
+      process.exitCode = 1;
+      return;
+    }
+    const pack = result.pack;
+    out('');
+    out('FLOOR PACK - validated');
+    out(ui.rule());
+    out(`  title     ${pack.title}`);
+    out(`  type      ${pack.type}`);
+    out(`  summary   ${authorMod.summarizePack(pack)}`);
+    out(`  author    ${profile.callsign}`);
+
+    let r;
+    try {
+      r = await authorMod.deliverFloorPack(pack, { callsign: profile.callsign });
+    } catch (e) {
+      err(`author: ${e && e.message ? e.message : e}`);
+      process.exitCode = 1;
+      return;
+    }
+    out('');
+    if (r.delivered) {
+      out(`Delivered: ${r.url}`);
+      out('The owner curates packs into the community wing; once accepted, the FLOORWRIGHT badge');
+      out(`appears the next time you run \`${RUN} author\`.`);
+    } else {
+      out(`Pack saved: ${r.file}`);
+      out('No gh CLI or GitHub token was found, so deliver it by hand:');
+      out(`  1. open ${r.manual}`);
+      out(`  2. title the issue:  ${r.title}`);
+      out('  3. paste the whole saved file as the body');
+    }
+    process.exitCode = 0;
+  })().catch((e) => {
+    err(`author: ${e && e.message ? e.message : e}`);
+    process.exitCode = 1;
+  });
+  return 0;
+}
+
+// ---------------------------------------------------------------------------
 // Dispatch
 // ---------------------------------------------------------------------------
 
@@ -947,6 +1306,10 @@ function main(argv) {
       return cmdBasement(argv.slice(1));
     case 'sync':
       return cmdSync(argv.slice(1));
+    case 'community':
+      return cmdCommunity(argv.slice(1));
+    case 'author':
+      return cmdAuthor(argv.slice(1));
     case 'callsign':
       return cmdCallsign(argv.slice(1));
     case 'help':

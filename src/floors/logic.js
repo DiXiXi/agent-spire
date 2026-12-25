@@ -48,32 +48,8 @@ function applyPresses(grid, n, presses) {
   return g;
 }
 
-function generateLightsOut(next, difficulty, seed) {
-  const { n, k } = lightsParams(difficulty);
-  const total = n * n;
-  let board = null;
-  // Press K distinct cells on an all-off board: guarantees solvability in <= K presses.
-  for (let attempt = 0; attempt < 64; attempt++) {
-    const order = shuffle(next, Array.from({ length: total }, (_, i) => i));
-    const presses = order.slice(0, k).map((idx) => [Math.floor(idx / n), idx % n]);
-    const zero = Array.from({ length: n }, () => new Array(n).fill(0));
-    const g = applyPresses(zero, n, presses);
-    let lit = 0;
-    for (const row of g) for (const v of row) lit += v;
-    if (lit > 0) {
-      board = g.map((row) => row.join(''));
-      break;
-    }
-  }
-  if (!board) {
-    // Astronomically unlikely safety net: single press at a corner.
-    const g = applyPresses(Array.from({ length: n }, () => new Array(n).fill(0)), n, [[0, 0]]);
-    board = g.map((row) => row.join(''));
-  }
-
-  const display = board.map((row) => '  ' + row.split('').join(' ')).join('\n');
-
-  const briefing = [
+function lightsBriefing(n, display, k) {
+  return [
     `You are given a ${n} x ${n} grid of lights. '1' = on, '0' = off.`,
     `Rows are numbered 0..${n - 1} from top to bottom; columns 0..${n - 1} from left to right.`,
     '',
@@ -105,6 +81,71 @@ function generateLightsOut(next, difficulty, seed) {
     'Write your answer as plain text to a file (e.g. answer.txt) and submit that file, or',
     'pipe the same text to the submitter via stdin. Submit only the answer lines, no prose.',
   ].join('\n');
+}
+
+/**
+ * Smallest number of presses that turns `board` (array of n strings of 0/1) all off,
+ * or null when the board is unsolvable. Standard first-row chase over 2^n masks.
+ */
+function minLightsOutPresses(n, board) {
+  if (!Number.isInteger(n) || n < 1 || n > 12) return null;
+  if (!Array.isArray(board) || board.length !== n) return null;
+  const start = [];
+  for (const row of board) {
+    if (typeof row !== 'string' || row.length !== n || !/^[01]+$/.test(row)) return null;
+    start.push(row.split('').map(Number));
+  }
+  const dirs = [[0, 0], [-1, 0], [1, 0], [0, -1], [0, 1]];
+  let best = null;
+  for (let mask = 0; mask < (1 << n); mask++) {
+    const g = start.map((row) => row.slice());
+    let count = 0;
+    const press = (r, c) => {
+      count++;
+      for (const [dr, dc] of dirs) {
+        const rr = r + dr;
+        const cc = c + dc;
+        if (rr >= 0 && rr < n && cc >= 0 && cc < n) g[rr][cc] ^= 1;
+      }
+    };
+    for (let c = 0; c < n; c++) if ((mask >> c) & 1) press(0, c);
+    for (let r = 1; r < n; r++) {
+      for (let c = 0; c < n; c++) {
+        if (g[r - 1][c]) press(r, c);
+      }
+    }
+    if (g[n - 1].every((v) => v === 0)) {
+      if (best === null || count < best) best = count;
+    }
+  }
+  return best;
+}
+
+function generateLightsOut(next, difficulty, seed) {
+  const { n, k } = lightsParams(difficulty);
+  const total = n * n;
+  let board = null;
+  // Press K distinct cells on an all-off board: guarantees solvability in <= K presses.
+  for (let attempt = 0; attempt < 64; attempt++) {
+    const order = shuffle(next, Array.from({ length: total }, (_, i) => i));
+    const presses = order.slice(0, k).map((idx) => [Math.floor(idx / n), idx % n]);
+    const zero = Array.from({ length: n }, () => new Array(n).fill(0));
+    const g = applyPresses(zero, n, presses);
+    let lit = 0;
+    for (const row of g) for (const v of row) lit += v;
+    if (lit > 0) {
+      board = g.map((row) => row.join(''));
+      break;
+    }
+  }
+  if (!board) {
+    // Astronomically unlikely safety net: single press at a corner.
+    const g = applyPresses(Array.from({ length: n }, () => new Array(n).fill(0)), n, [[0, 0]]);
+    board = g.map((row) => row.join(''));
+  }
+
+  const display = board.map((row) => '  ' + row.split('').join(' ')).join('\n');
+  const briefing = lightsBriefing(n, display, k);
 
   return {
     family: 'logic',
@@ -314,6 +355,164 @@ function fallbackClues(code) {
   return clues;
 }
 
+// ---------------------------------------------------------------------------
+// Clue vocabulary interpreter (used for community packs and validation).
+// Every clue text emitted by buildCluePool (and fallbackClues) has a predicate here.
+// ---------------------------------------------------------------------------
+
+function cluePredicate(text) {
+  if (typeof text !== 'string') return null;
+  const t = text.trim();
+  let m;
+  if ((m = /^The sum of the four digits is (\d+)\.$/.exec(t))) {
+    const s = Number(m[1]);
+    return (d) => d[0] + d[1] + d[2] + d[3] === s;
+  }
+  if (/^All four digits are distinct\.$/.test(t)) return (d) => new Set(d).size === 4;
+  if (/^The code contains a repeated digit\.$/.test(t)) return (d) => new Set(d).size < 4;
+  if ((m = /^Exactly (\d+) of the four digits are even\.$/.exec(t))) {
+    const e = Number(m[1]);
+    if (e < 0 || e > 4) return null;
+    return (d) => d.filter((v) => v % 2 === 0).length === e;
+  }
+  if ((m = /^The code does not contain the digit (\d)\.$/.exec(t))) {
+    const v = Number(m[1]);
+    return (d) => !d.includes(v);
+  }
+  if ((m = /^The code contains the digit (\d)\.$/.exec(t))) {
+    const v = Number(m[1]);
+    return (d) => d.includes(v);
+  }
+  if ((m = /^Digit (\d) is (even|odd)\.$/.exec(t))) {
+    const i = Number(m[1]) - 1;
+    const want = m[2];
+    if (i < 0 || i > 3) return null;
+    return (d) => (d[i] % 2 === 0 ? 'even' : 'odd') === want;
+  }
+  if ((m = /^Digit (\d) is (greater than|less than|equal to) digit (\d)\.$/.exec(t))) {
+    const i = Number(m[1]) - 1;
+    const j = Number(m[3]) - 1;
+    const rel = m[2];
+    if (i < 0 || i > 3 || j < 0 || j > 3 || i === j) return null;
+    return (d) => {
+      const r = d[i] > d[j] ? 'greater than' : d[i] < d[j] ? 'less than' : 'equal to';
+      return r === rel;
+    };
+  }
+  if ((m = /^Digit (\d) plus digit (\d) equals (\d+)\.$/.exec(t))) {
+    const i = Number(m[1]) - 1;
+    const j = Number(m[2]) - 1;
+    const s = Number(m[3]);
+    if (i < 0 || i > 3 || j < 0 || j > 3 || i === j || s > 18) return null;
+    return (d) => d[i] + d[j] === s;
+  }
+  if ((m = /^The difference between digit (\d) and digit (\d) is (\d+)\.$/.exec(t))) {
+    const i = Number(m[1]) - 1;
+    const j = Number(m[2]) - 1;
+    const diff = Number(m[3]);
+    if (i < 0 || i > 3 || j < 0 || j > 3 || i === j || diff > 9) return null;
+    return (d) => Math.abs(d[i] - d[j]) === diff;
+  }
+  if ((m = /^Digit (\d) is the single (largest|smallest) of the four digits\.$/.exec(t))) {
+    const i = Number(m[1]) - 1;
+    const kind = m[2];
+    if (i < 0 || i > 3) return null;
+    return (d) => {
+      const ext = kind === 'largest' ? Math.max(...d) : Math.min(...d);
+      return d[i] === ext && d.filter((v) => v === ext).length === 1;
+    };
+  }
+  if ((m = /^The difference between the largest and the smallest digit is (\d+)\.$/.exec(t))) {
+    const diff = Number(m[1]);
+    if (diff > 9) return null;
+    return (d) => Math.max(...d) - Math.min(...d) === diff;
+  }
+  if ((m = /^Digit (\d) is (\d)\.$/.exec(t))) {
+    const i = Number(m[1]) - 1;
+    const v = Number(m[2]);
+    if (i < 0 || i > 3 || v > 9) return null;
+    return (d) => d[i] === v;
+  }
+  return null;
+}
+
+function toCodeDigits(code) {
+  if (Array.isArray(code)) {
+    if (code.length !== 4 || !code.every((v) => Number.isInteger(v) && v >= 0 && v <= 9)) return null;
+    return code.slice();
+  }
+  if (typeof code === 'string' && /^\d{4}$/.test(code)) {
+    return code.split('').map(Number);
+  }
+  return null;
+}
+
+/**
+ * True when `code` ("4829" or [4,8,2,9]) satisfies every clue in `clues` and every
+ * clue is part of the code-lock clue vocabulary. Empty or unknown clue lists are false.
+ */
+function checkClues(code, clues) {
+  const digits = toCodeDigits(code);
+  if (!digits) return false;
+  if (!Array.isArray(clues) || clues.length === 0) return false;
+  for (const text of clues) {
+    const fn = cluePredicate(text);
+    if (!fn || !fn(digits)) return false;
+  }
+  return true;
+}
+
+/**
+ * Every 4-digit code (as a "DDDD" string) that satisfies all clues, or null when a
+ * clue is outside the vocabulary.
+ */
+function matchingCodes(clues) {
+  if (!Array.isArray(clues) || clues.length === 0) return [];
+  const preds = [];
+  for (const text of clues) {
+    const fn = cluePredicate(text);
+    if (!fn) return null;
+    preds.push(fn);
+  }
+  const out = [];
+  for (const code of ALL_CODES) {
+    if (preds.every((fn) => fn(code))) out.push(code.join(''));
+  }
+  return out;
+}
+
+function codeLockBriefing(clueLines) {
+  return [
+    'A four-digit code is locked behind five clues. Each digit is 0-9; leading zeros are',
+    'allowed, so 0579 is a valid code. "Digit 1" is the leftmost digit and "digit 4" is the',
+    'rightmost digit.',
+    '',
+    'Clues:',
+    clueLines,
+    '',
+    'Every clue is true, and together the five clues identify exactly one four-digit code.',
+    '',
+    'Answer format:',
+    '- Submit just the four digits in order, e.g. 1234.',
+    '- Spaces inside the answer are ignored; anything else (letters, punctuation) is not accepted.',
+    '',
+    'Worked example:',
+    'Suppose the clues were:',
+    '  1. The sum of the four digits is 23.',
+    '  2. The code contains the digit 4.',
+    '  3. Digit 2 is greater than digit 1.',
+    '  4. Digit 4 is greater than digit 2.',
+    '  5. The code contains the digit 1.',
+    'These force the code 1499: the digits sum to 23, both 1 and 4 are present, digit 2 is',
+    'greater than digit 1 and digit 4 is greater than digit 2 - and no other four-digit code',
+    'satisfies all five, so the answer would be: 1499',
+    '',
+    'Submission:',
+    'Write your answer as plain text to a file (e.g. answer.txt) and submit that file, or',
+    'pipe the same text to the submitter via stdin. Submit only the four digits, no prose.',
+  ].join('\n');
+}
+
 function generateCodeLock(next, difficulty, seed) {
   let code = null;
   let clues = null;
@@ -336,35 +535,7 @@ function generateCodeLock(next, difficulty, seed) {
 
   const answer = code.join('');
   const clueLines = clues.map((c, i) => `${i + 1}. ${c}`).join('\n');
-
-  const briefing = [
-    'A four-digit code is locked behind five clues. Each digit is 0-9; leading zeros are',
-    'allowed, so 0579 is a valid code. "Digit 1" is the leftmost digit and "digit 4" is the',
-    'rightmost digit.',
-    '',
-    'Clues:',
-    clueLines,
-    '',
-    'Every clue is true, and together the five clues identify exactly one four-digit code.',
-    '',
-    'Answer format:',
-    '- Submit just the four digits in order, e.g. 1234.',
-    '- Spaces inside the answer are ignored; anything else (letters, punctuation) is not accepted.',
-    '',
-    'Worked example:',
-    'Suppose the clues were:',
-    '  1. The sum of the four digits is 23.',
-    '  2. The code contains the digit 4.',
-    '  3. Digit 2 is greater than digit 1.',
-    '  4. Digit 4 is greater than digit 2.',
-    '  5. Digit 1 is even.',
-    'These force the code 4829 (digit 4 > digit 2 > digit 1, the digit 4 is present, digit 1 is',
-    'even, and the digits sum to 23), so the answer would be: 4829',
-    '',
-    'Submission:',
-    'Write your answer as plain text to a file (e.g. answer.txt) and submit that file, or',
-    'pipe the same text to the submitter via stdin. Submit only the four digits, no prose.',
-  ].join('\n');
+  const briefing = codeLockBriefing(clueLines);
 
   const problem = {
     family: 'logic',
@@ -380,12 +551,19 @@ function generateCodeLock(next, difficulty, seed) {
 
 function verifyCodeLock(problem, submission) {
   const meta = problem.meta || {};
-  // The answer is never stored in the problem: rebuild it deterministically from the seed.
-  const rebuilt = meta.seed === undefined ? null : buildLogic(meta.seed, meta.difficulty);
-  if (!rebuilt || !rebuilt.answer) {
+  // The answer is never stored in the problem: rebuild it deterministically from the seed,
+  // or (for a curated community pack) deduce it from the clues.
+  let answer = null;
+  if (meta.community === true) {
+    const codes = matchingCodes(problem.data && problem.data.clues);
+    if (codes && codes.length === 1) answer = codes[0];
+  } else if (meta.seed !== undefined) {
+    const rebuilt = buildLogic(meta.seed, meta.difficulty);
+    if (rebuilt && rebuilt.answer) answer = rebuilt.answer;
+  }
+  if (!answer) {
     return { pass: false, detail: 'Malformed code-lock problem (missing seed).', score: null };
   }
-  const answer = rebuilt.answer;
   const raw = submission && submission.text != null ? String(submission.text) : '';
   const normalized = raw.replace(/\s+/g, '');
   if (!/^\d{4}$/.test(normalized)) {
@@ -416,6 +594,59 @@ function buildLogic(seed, difficulty) {
   return { problem: built.problem, answer: built.answer };
 }
 
+function buildCodeLockProblemFromData(data, difficulty, seed) {
+  const clues = data.clues.slice();
+  const clueLines = clues.map((c, i) => `${i + 1}. ${c}`).join('\n');
+  return {
+    family: 'logic',
+    title: TITLE_CODE,
+    briefing: codeLockBriefing(clueLines),
+    data: { variant: 'codelock', clues, digits: 4 },
+    files: null,
+    par: 0,
+    meta: {
+      difficulty: clampDifficulty(difficulty),
+      variant: 'codelock',
+      community: true,
+      seed: seed === undefined ? null : seed,
+    },
+  };
+}
+
+function buildLightsOutProblemFromData(data, difficulty, seed) {
+  const n = data.n;
+  const k = data.par;
+  const board = data.board.slice();
+  const display = board.map((row) => '  ' + row.split('').join(' ')).join('\n');
+  return {
+    family: 'logic',
+    title: TITLE_LIGHTS,
+    briefing: lightsBriefing(n, display, k),
+    data: { variant: 'lightsout', n, k, board },
+    files: null,
+    par: k,
+    meta: {
+      difficulty: clampDifficulty(difficulty),
+      variant: 'lightsout',
+      n,
+      k,
+      community: true,
+      seed: seed === undefined ? null : seed,
+    },
+  };
+}
+
+/**
+ * Build a logic problem from a validated community pack (types: 'codelock', 'lightsout').
+ * opts: { difficulty?: number, seed?: number } - seed is carried only for bookkeeping.
+ */
+function buildFromPack(type, data, opts) {
+  const o = opts && typeof opts === 'object' ? opts : {};
+  if (type === 'codelock') return buildCodeLockProblemFromData(data, o.difficulty, o.seed);
+  if (type === 'lightsout') return buildLightsOutProblemFromData(data, o.difficulty, o.seed);
+  throw new Error(`unsupported logic pack type "${type}"`);
+}
+
 module.exports = {
   id: 'logic',
   name: 'Logic Puzzle',
@@ -431,4 +662,11 @@ module.exports = {
     if (problem.data.variant === 'codelock') return verifyCodeLock(problem, submission || {});
     return { pass: false, detail: 'Unknown logic variant.', score: null };
   },
+
+  // Pure helpers shared with authoring / community floors.
+  cluePredicate,
+  checkClues,
+  matchingCodes,
+  minLightsOutPresses,
+  buildFromPack,
 };
