@@ -3,3 +3,13 @@ dist/
 *.log
 .DS_Store
 coverage/
+sol.txt
+answer.txt
+agentspire-score-v1.json
+agentspire-floor-pack-v1.md
+f.js
+fixed.js
+basement_fixed.js
+fix.js
+resp.json
+pages.json
