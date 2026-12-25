@@ -208,7 +208,34 @@ function fetchText(url) {
 }
 
 /**
- * Opt-in network refresh: fetch the raw repo community/floors.json (10 s timeout),
+ * Fetch the wing file: try the raw CDN first, then fall back to the GitHub REST
+ * contents endpoint (base64) — the two hosts fail independently, so this keeps
+ * refresh working when one of them is unreachable.
+ */
+async function fetchFloorsText(rawUrl) {
+  try {
+    return await fetchText(rawUrl);
+  } catch (rawErr) {
+    const m = /^https:\/\/raw\.githubusercontent\.com\/([^/]+)\/([^/]+)\/([^/]+)\/(.+)$/.exec(rawUrl);
+    if (!m) throw rawErr;
+    const [, owner, repo, ref, filePath] = m;
+    const api = `https://api.github.com/repos/${owner}/${repo}/contents/${filePath}?ref=${ref}`;
+    const body = await fetchText(api);
+    let doc;
+    try {
+      doc = JSON.parse(body);
+    } catch (_) {
+      throw new Error('contents endpoint returned non-JSON');
+    }
+    if (!doc || doc.encoding !== 'base64' || typeof doc.content !== 'string') {
+      throw new Error('contents endpoint gave no base64 content');
+    }
+    return Buffer.from(doc.content, 'base64').toString('utf8');
+  }
+}
+
+/**
+ * Opt-in network refresh: fetch the repo community/floors.json (10 s timeout),
  * validate its shape and cache it under the state dir (community.json).
  * AGENT_SPIRE_OFFLINE=1 skips the network and reports { ok: false, offline: true }.
  * Never throws; returns { ok, packs, refreshed?, offline?, error? }.
@@ -227,7 +254,7 @@ async function refreshCommunity(opts) {
   }
   let text;
   try {
-    text = await fetchText(url);
+    text = await fetchFloorsText(url);
   } catch (err) {
     return { ok: false, refreshed: 0, packs: loadPacks(), error: err && err.message ? err.message : String(err) };
   }

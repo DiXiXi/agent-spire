@@ -68,6 +68,15 @@ function findFamily(id) {
   return families.find((f) => f.id === id) || null;
 }
 
+/** Community packs come as an array (loadPacks) or a Map (collect.js callers). */
+function packFor(packs, slug) {
+  if (packs instanceof Map) return packs.get(slug) || null;
+  if (Array.isArray(packs)) {
+    return packs.find((p) => p && typeof p === 'object' && p.slug === slug) || null;
+  }
+  return null;
+}
+
 function describeEntry(entry) {
   if (entry.mode === 'community') {
     return `community floor ${typeof entry.slug === 'string' ? entry.slug : '?'}`;
@@ -116,12 +125,13 @@ function replayEntry(entry) {
   }
 
   let problem;
+  let pack = null;
   if (entry.mode === 'community') {
     // Community entries replay from the curated pack named by the slug, at the
     // recorded difficulty; the seed must be the wing's deterministic seed.
     const slug = entry.slug.trim();
     const packs = community.loadPacks();
-    const pack = packs instanceof Map ? packs.get(slug) : (packs && typeof packs.get === 'function' ? packs.get(slug) : null);
+    pack = packFor(packs, slug);
     if (!pack) return { ok: false, reason: `unknown community floor ${JSON.stringify(slug)}` };
     const expectedSeed = community.fnv1a(`${slug}:community`);
     if (entry.seed !== expectedSeed) {
@@ -146,7 +156,7 @@ function replayEntry(entry) {
     }
   }
   const verifyTarget = entry.mode === 'community'
-    ? findFamily(community.familyForType((community.loadPacks().get(entry.slug.trim()) || {}).type))
+    ? findFamily(community.familyForType(pack.type))
     : findFamily(entry.family);
   if (!verifyTarget) return { ok: false, reason: 'verifier family unavailable' };
   let verdict;
