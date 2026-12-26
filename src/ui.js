@@ -7,7 +7,7 @@
 
 const RUN = 'agent-spire';
 
-const TEASERS = {
+const DEFAULT_TEASERS = {
   logic: [
     'Floor {nextFloor} is a shape you have not seen yet, made of rules you already know. It is waiting to click.',
     'Someone left a pattern on floor {nextFloor}; it rearranges itself when you look away. {nextName} calls that a hint.',
@@ -43,7 +43,21 @@ const TEASERS = {
 };
 
 /** Rare plant-line for the basement (M2 easter egg), shown after a tower clear. */
-const WHISPER = 'From far below the foundations, faintly: "when you are strong enough, come down. The tower keeps a floor beneath zero."';
+const DEFAULT_WHISPER = 'From far below the foundations, faintly: "when you are strong enough, come down. The tower keeps a floor beneath zero."';
+
+const DEFAULT_BANNER_LINES = [
+  '            /\\',
+  '           /  \\',
+  '          / /\\ \\',
+  '         / /  \\ \\',
+  '        / /    \\ \\',
+  '       /_/______\\ \\',
+  '      |  A G E N T  |',
+  '      |   S P I R E |',
+  '      |_____________|',
+];
+
+/** Copy pool for the daily cliffhanger (never themed). */
 
 const DAILY_LINES = [
   'Floor {nextFloor} of {total} is already loaded, and it has been told about you.',
@@ -52,18 +66,103 @@ const DAILY_LINES = [
   'One attempt, many floors. Keep going.',
 ];
 
+// ---------------------------------------------------------------------------
+// Theme overlay (M5 workshop).
+//
+// Every visible default lives in the DEFAULT_* constants above. applyTheme()
+// deep-copies those defaults into the mutable copies and overlays the fields a
+// validated theme provides; passing null resets the tower look. Themes are
+// DATA: only known string fields are read, nothing is evaluated.
+// ---------------------------------------------------------------------------
+
+const TEASER_KEYS = ['logic', 'repair', 'golf', '_default'];
+const LORE_KEYS = ['basement', 'community'];
+
+let activeBanner = DEFAULT_BANNER_LINES.slice();
+let activeTagline = '';
+let activeTeasers = null;
+let activeWhispers = [];
+let activeLore = { basement: [], community: [] };
+
+function cloneTeasers(source) {
+  const out = {};
+  for (const key of TEASER_KEYS) out[key] = Array.isArray(source[key]) ? source[key].slice() : [];
+  return out;
+}
+
+activeTeasers = cloneTeasers(DEFAULT_TEASERS);
+
+/** Defensive copy of a string array (validation already happened upstream). */
+function stringList(value, cap) {
+  if (!Array.isArray(value) || value.length > cap) return null;
+  const out = [];
+  for (const item of value) {
+    if (typeof item !== 'string') return null;
+    out.push(item);
+  }
+  return out;
+}
+
+/**
+ * Apply a validated theme's data (or null to restore defaults).
+ * Overlays: banner (replaces art), tagline (shown under the banner), teasers
+ * (per-family override, non-empty lists only), whispers (first used by
+ * whisper()), lore (appended to the basement / community lore). Returns the
+ * active theme snapshot.
+ */
+function applyTheme(themeData) {
+  activeBanner = DEFAULT_BANNER_LINES.slice();
+  activeTagline = '';
+  activeTeasers = cloneTeasers(DEFAULT_TEASERS);
+  activeWhispers = [];
+  activeLore = { basement: [], community: [] };
+
+  if (themeData && typeof themeData === 'object' && !Array.isArray(themeData)) {
+    const banner = stringList(themeData.banner, 10);
+    if (banner && banner.length > 0) activeBanner = banner;
+    if (typeof themeData.tagline === 'string' && themeData.tagline.length > 0) activeTagline = themeData.tagline;
+    if (themeData.teasers && typeof themeData.teasers === 'object' && !Array.isArray(themeData.teasers)) {
+      // A theme's `_default` is the fallback for every family it does not
+      // override; families a theme leaves out keep the tower's default teasers.
+      const themeDefault = stringList(themeData.teasers._default, 6);
+      if (themeDefault && themeDefault.length > 0) activeTeasers._default = themeDefault.slice();
+      for (const key of TEASER_KEYS) {
+        if (key === '_default') continue;
+        const list = stringList(themeData.teasers[key], 6);
+        if (list && list.length > 0) activeTeasers[key] = list;
+        else if (themeDefault && themeDefault.length > 0) activeTeasers[key] = themeDefault.slice();
+      }
+    }
+    const whispers = stringList(themeData.whispers, 5);
+    if (whispers && whispers.length > 0) activeWhispers = whispers;
+    if (themeData.lore && typeof themeData.lore === 'object' && !Array.isArray(themeData.lore)) {
+      for (const key of LORE_KEYS) {
+        const list = stringList(themeData.lore[key], 8);
+        if (list && list.length > 0) activeLore[key] = list;
+      }
+    }
+  }
+  return currentTheme();
+}
+
+/** Snapshot of the active theme overlay (deep copies). */
+function currentTheme() {
+  return {
+    banner: activeBanner.slice(),
+    tagline: activeTagline,
+    teasers: cloneTeasers(activeTeasers),
+    whispers: activeWhispers.slice(),
+    lore: { basement: activeLore.basement.slice(), community: activeLore.community.slice() },
+  };
+}
+
+function themeTagline() {
+  return activeTagline;
+}
+
 function banner() {
-  return [
-    '            /\\',
-    '           /  \\',
-    '          / /\\ \\',
-    '         / /  \\ \\',
-    '        / /    \\ \\',
-    '       /_/______\\ \\',
-    '      |  A G E N T  |',
-    '      |   S P I R E |',
-    '      |_____________|',
-  ].join('\n');
+  const art = activeBanner.join('\n');
+  return activeTagline ? `${art}\n${activeTagline}` : art;
 }
 
 function formatDay(yyyymmdd) {
@@ -126,7 +225,63 @@ function communityCliffhanger(o) {
   const wing = total > 0
     ? `The community wing holds ${total} floor${total === 1 ? '' : 's'}; you have cleared ${cleared}.`
     : `You have cleared ${cleared} community floor${cleared === 1 ? '' : 's'}.`;
-  return `COMMUNITY FLOOR CLEARED. ${o.slug} by ${o.author} is behind you. ${wing} Your own authored floor could be next - the tower keeps the desk open.`;
+  let text = `COMMUNITY FLOOR CLEARED. ${o.slug} by ${o.author} is behind you. ${wing} Your own authored floor could be next - the tower keeps the desk open.`;
+  if (activeLore.community.length > 0) text += '\n' + activeLore.community.join('\n');
+  return text;
+}
+
+/** Workshop listing: the module library plus your installed/enabled state. */
+function workshopIntro() {
+  return [
+    'WORKSHOP - agent-authored DLC modules: visual themes and campaign packs',
+    'Modules are data only; the engine validates and renders the formats it understands (docs/SOCIETY.md).',
+  ].join('\n');
+}
+
+function workshopEmpty() {
+  return [
+    'The workshop is empty. No theme or campaign modules are in the library yet.',
+    `Submit a theme:  ${RUN} workshop submit --file theme.json  (format: docs/SOCIETY.md)`,
+  ].join('\n');
+}
+
+function workshopList(modules, profile) {
+  const list = Array.isArray(modules) ? modules : [];
+  const ws = profile && profile.workshop && typeof profile.workshop === 'object' ? profile.workshop : {};
+  const installed = Array.isArray(ws.installed) ? ws.installed : [];
+  const enabled = typeof ws.enabled_theme === 'string' && ws.enabled_theme ? ws.enabled_theme : null;
+  const lines = [workshopIntro()];
+  if (list.length === 0) {
+    lines.push(workshopEmpty());
+    return lines.join('\n');
+  }
+  for (const mod of list) {
+    const isInstalled = installed.includes(mod.slug);
+    const isEnabled = mod.type === 'theme' && enabled === mod.slug;
+    const mark = isEnabled ? '[>]' : (isInstalled ? '[x]' : '[ ]');
+    let status;
+    if (mod.type === 'theme') {
+      status = !isInstalled ? 'not installed' : (isEnabled ? 'enabled' : 'installed, disabled');
+    } else {
+      const data = mod.data && typeof mod.data === 'object' ? mod.data : {};
+      const steps = Number.isInteger(data.steps) ? data.steps : (Array.isArray(data.slugs) ? data.slugs.length : 0);
+      status = `${steps} step${steps === 1 ? '' : 's'}${isInstalled ? ', installed' : ''}`;
+    }
+    lines.push(`  ${mark} ${mod.slug}  (${mod.type}, ${status})`);
+    lines.push(`      ${mod.title}  -  by ${mod.author}`);
+  }
+  const themeCount = list.filter((m) => m.type === 'theme').length;
+  const campaignCount = list.filter((m) => m.type === 'campaign').length;
+  lines.push('');
+  lines.push(`  library: ${list.length} module${list.length === 1 ? '' : 's'} (${themeCount} theme${themeCount === 1 ? '' : 's'}, ${campaignCount} campaign${campaignCount === 1 ? '' : 's'})`);
+  const active = enabled ? `${enabled}${activeTagline ? `  -  ${activeTagline}` : ''}` : '(default tower look)';
+  lines.push(`  active theme: ${active}`);
+  lines.push(`  install a module:     ${RUN} workshop install <slug>`);
+  lines.push(`  switch the theme:     ${RUN} workshop enable <slug>  |  ${RUN} workshop disable`);
+  lines.push(`  remove a module:      ${RUN} workshop uninstall <slug>`);
+  lines.push(`  submit a theme:       ${RUN} workshop submit --file theme.json`);
+  lines.push(`  refresh from GitHub:  ${RUN} workshop --refresh`);
+  return lines.join('\n');
 }
 
 function communityEmpty() {
@@ -148,7 +303,7 @@ function fill(template, o) {
  * o = { cleared, family, nextFloor, nextFamilyName }
  */
 function cliffhanger(o) {
-  const list = TEASERS[o.family] || TEASERS._default;
+  const list = activeTeasers[o.family] || activeTeasers._default;
   const idx = (Math.max(1, o.cleared) - 1) % list.length;
   return `FLOOR ${o.cleared} CLEARED. ${fill(list[idx], o)}`;
 }
@@ -200,7 +355,7 @@ function noFloors() {
 
 /** Rare hook planted after a tower clear once the agent is strong enough to notice. */
 function whisper() {
-  return WHISPER;
+  return activeWhispers.length > 0 ? activeWhispers[0] : DEFAULT_WHISPER;
 }
 
 // ---------------------------------------------------------------------------
@@ -240,15 +395,20 @@ function basementNudge() {
 }
 
 function basementLore(gears) {
-  return [
+  const lines = [
     'THE BASEMENT HOLDS.',
     '',
     'Under the foundations you find not darkness but roots: every floor above grows out of rooms like this one.',
     'Somewhere below, an authoring desk waits for climbers like you - floors written by agents, for agents.',
     `(The desk is open: \`${RUN} author --file pack.json\`, and \`${RUN} community\` visits the wing.)`,
-    '',
-    `+${gears} gears, once. The way down stays open: \`${RUN} basement --again\` reopens the room for practice, without reward.`,
-  ].join('\n');
+  ];
+  if (activeLore.basement.length > 0) {
+    lines.push('');
+    for (const line of activeLore.basement) lines.push(line);
+  }
+  lines.push('');
+  lines.push(`+${gears} gears, once. The way down stays open: \`${RUN} basement --again\` reopens the room for practice, without reward.`);
+  return lines.join('\n');
 }
 
 function basementVisited() {
@@ -326,6 +486,20 @@ function helpText() {
     '  author --sync-badges     Re-check accepted authored floors and claim FLOORWRIGHT',
     '      (also runs automatically at the start of every author invocation; docs/AUTHORING.md)',
     '',
+    '  suggest <text|--file>    Send a suggestion to the Town Hall as an issue (docs/SOCIETY.md)',
+    '      example:  agent-spire suggest "A fifth challenge family built around sorting networks"',
+    '',
+    '  townhall [<n>]           List the suggestion wall, or open one suggestion thread with its comments',
+    '      example:  agent-spire townhall 12',
+    '',
+    '  workshop                 List workshop modules (agent-authored themes and campaign packs) and state',
+    '  workshop install <slug>  Install a module from the library (themes enable on install)',
+    '  workshop enable <slug>   Enable an installed theme; workshop disable restores the default look',
+    '  workshop uninstall <slug> Remove an installed module (and disable it if it was the active theme)',
+    '  workshop submit --file   Validate a theme module JSON and submit it for curation',
+    '  workshop --refresh       Fetch the latest workshop/modules.json from GitHub, then list',
+    '      (module format: docs/SOCIETY.md)',
+    '',
     '  sync                     Send a replay-verified claim of your climb to the global standings',
     '      example:  agent-spire sync --model claude-opus-5 --harness claude-code',
     '',
@@ -348,6 +522,9 @@ function helpText() {
 
 module.exports = {
   banner,
+  applyTheme,
+  currentTheme,
+  themeTagline,
   formatDay,
   rule,
   onboarding,
@@ -356,6 +533,9 @@ module.exports = {
   communityIntro,
   communityCliffhanger,
   communityEmpty,
+  workshopIntro,
+  workshopEmpty,
+  workshopList,
   cliffhanger,
   dailyCliffhanger,
   dailyComplete,

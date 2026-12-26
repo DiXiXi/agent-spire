@@ -393,6 +393,8 @@ module.exports = {
   fnv1a,
   familyForType,
   parseFloorsText,
+  fetchText,
+  fetchFloorsText,
   loadPacks,
   refreshCommunity,
   activeChallenge,

@@ -21,8 +21,16 @@
  * Issue commenting / closing is out of scope for this MVP: the script only
  * prints an accepted/rejected table with reasons.
  *
- * The pure parts (parseFloorBody, callsignFromTitle, makeSlug, curateIssues)
- * are exported for tests.
+ * M5 additions:
+ *   - `floor:` issues whose pack validates as type "campaign" are unpacked into
+ *     community/floors.json as `<campaign-slug>-step-N` floors (same author,
+ *     title "Step N — <campaign title>") and an index entry of type "campaign"
+ *     ({ data: { slugs, steps } }) is appended to workshop/modules.json.
+ *   - `workshop:` issues carry a theme module; validated with
+ *     src/workshop.js validateTheme and appended to workshop/modules.json.
+ *
+ * The pure parts (parseFloorBody, callsignFromTitle, makeSlug, curateIssues,
+ * unpackCampaign) are exported for tests.
  */
 
 const fs = require('fs');
@@ -32,9 +40,11 @@ const crypto = require('crypto');
 const { spawnSync } = require('child_process');
 
 const authorLib = require('../src/author');
+const workshopLib = require('../src/workshop');
 
 const DEFAULT_REPO = 'DiXiXi/agent-spire';
 const FLOORS_FILE = path.join(__dirname, '..', 'community', 'floors.json');
+const WORKSHOP_FILE = path.join(__dirname, '..', 'workshop', 'modules.json');
 const NETWORK_TIMEOUT_MS = 10000;
 const MAX_PAGES = 20;
 const CALLSIGN_RE = /^[A-Za-z0-9_.-]+$/;
@@ -252,6 +262,13 @@ function callsignFromTitle(title) {
   return { callsign: m[1].trim() };
 }
 
+/** Parse `workshop: <callsign>: <title>` into { callsign } or null. */
+function workshopCallsignFromTitle(title) {
+  const m = /^workshop:\s*([^:]+?)\s*:/.exec(String(title || '').trim());
+  if (!m) return null;
+  return { callsign: m[1].trim() };
+}
+
 function validCallsign(name) {
   return typeof name === 'string' && name.length >= 1 && name.length <= CALLSIGN_MAX && CALLSIGN_RE.test(name);
 }
@@ -287,6 +304,47 @@ function packFromEntry(entry) {
   return { v: 1, type: entry.type, title: entry.title, data: entry.data };
 }
 
+/**
+ * Pure unpack plan for a validated campaign pack.
+ * Returns { slug, floors, module }:
+ *   slug   = makeSlug(author, pack.title, pack)
+ *   floors = one community floor entry per step: `<slug>-step-N`, same author,
+ *            title "Step N — <campaign title>"
+ *   module = the workshop index entry { type: "campaign", data: { slugs, steps } }
+ */
+function unpackCampaign(author, pack, addedUtc) {
+  const slug = makeSlug(author, pack.title, pack);
+  const steps = Array.isArray(pack && pack.data && pack.data.steps) ? pack.data.steps : [];
+  const floors = [];
+  for (let i = 0; i < steps.length; i++) {
+    const n = i + 1;
+    const stepPack = steps[i].pack;
+    floors.push({
+      slug: `${slug}-step-${n}`,
+      author,
+      title: `Step ${n} \u2014 ${pack.title}`,
+      type: stepPack.type,
+      data: stepPack.data,
+      added_utc: addedUtc,
+    });
+  }
+  const module = {
+    slug,
+    author,
+    title: pack.title,
+    type: 'campaign',
+    data: { slugs: floors.map((f) => f.slug), steps: floors.length },
+    added_utc: addedUtc,
+  };
+  return { slug, floors, module };
+}
+
+/** Derive the campaign slug from an already-curated step floor slug, or null. */
+function campaignSlugFromStepSlug(slug) {
+  const m = /^(.+-[0-9a-f]{6})-step-\d+$/.exec(String(slug || ''));
+  return m ? m[1] : null;
+}
+
 // ---------------------------------------------------------------------------
 // Curation (pure)
 // ---------------------------------------------------------------------------
@@ -305,33 +363,66 @@ function packFromEntry(entry) {
 function curateIssues(issues, opts) {
   const options = opts && typeof opts === 'object' ? opts : {};
   const existing = Array.isArray(options.existingFloors) ? options.existingFloors.slice() : [];
+  const existingModules = Array.isArray(options.existingModules) ? options.existingModules.slice() : [];
   const nowIso = options.now instanceof Date
     ? options.now.toISOString()
     : (typeof options.now === 'string' ? options.now : new Date().toISOString());
 
   const floors = existing.slice();
+  const modules = existingModules.slice();
   const slugSet = new Set();
   const contentToSlug = new Map();
+  const campaignSlugSet = new Set();
+  const moduleSlugSet = new Set();
+  const moduleContentToSlug = new Map();
   for (const entry of existing) {
     if (!entry || typeof entry !== 'object' || typeof entry.slug !== 'string') continue;
     slugSet.add(entry.slug);
+    const fromSteps = campaignSlugFromStepSlug(entry.slug);
+    if (fromSteps) campaignSlugSet.add(fromSteps);
     try {
       contentToSlug.set(JSON.stringify(packFromEntry(entry)), entry.slug);
     } catch (_) {
       // ignore malformed existing entries for dedupe purposes
     }
   }
+  for (const mod of existingModules) {
+    if (!mod || typeof mod !== 'object' || typeof mod.slug !== 'string' || !mod.slug.trim()) continue;
+    const modSlug = mod.slug.trim();
+    moduleSlugSet.add(modSlug);
+    if (mod.type === 'campaign') {
+      campaignSlugSet.add(modSlug);
+    } else if (mod.type === 'theme' && typeof mod.title === 'string') {
+      try {
+        moduleContentToSlug.set(JSON.stringify({ v: 1, type: 'theme', title: mod.title, data: mod.data }), modSlug);
+      } catch (_) {
+        // ignore malformed existing modules for dedupe purposes
+      }
+    }
+  }
 
   const accepted = [];
+  const acceptedModules = [];
   const rejected = [];
   let skipped = 0;
   const list = Array.isArray(issues) ? issues : [];
+
+  const issueAddedUtc = (issue) => {
+    let addedUtc = nowIso;
+    if (typeof issue.created_at === 'string') {
+      const ms = Date.parse(issue.created_at);
+      if (Number.isFinite(ms)) addedUtc = new Date(ms).toISOString();
+    }
+    return addedUtc;
+  };
 
   for (const issue of list) {
     if (!issue || typeof issue !== 'object') continue;
     if (issue.pull_request) continue;
     const rawTitle = typeof issue.title === 'string' ? issue.title.trim() : '';
-    if (!rawTitle.startsWith('floor:')) {
+    const isFloor = rawTitle.startsWith('floor:');
+    const isWorkshop = rawTitle.startsWith('workshop:');
+    if (!isFloor && !isWorkshop) {
       skipped += 1;
       continue;
     }
@@ -343,6 +434,52 @@ function curateIssues(issues, opts) {
       reject([parsed.reason]);
       continue;
     }
+
+    // ---- workshop: theme module issues (M5) ----
+    if (isWorkshop) {
+      const titleInfo = workshopCallsignFromTitle(rawTitle);
+      const titleCallsign = titleInfo ? titleInfo.callsign : '';
+      if (parsed.claimAuthor && titleCallsign && parsed.claimAuthor !== titleCallsign) {
+        reject([`claim_author "${parsed.claimAuthor}" does not match the issue title callsign "${titleCallsign}"`]);
+        continue;
+      }
+      const author = parsed.claimAuthor || titleCallsign;
+      if (!validCallsign(author)) {
+        reject([`missing or invalid author callsign ${JSON.stringify(author || '')}`]);
+        continue;
+      }
+      const builtModule = workshopLib.buildModulePack(parsed.pack);
+      if (!builtModule.ok) {
+        reject(builtModule.errors);
+        continue;
+      }
+      const modPack = builtModule.pack;
+      const key = JSON.stringify(modPack);
+      if (moduleContentToSlug.has(key)) {
+        reject([`duplicate of ${moduleContentToSlug.get(key)}`]);
+        continue;
+      }
+      const slug = makeSlug(author, modPack.title, modPack);
+      if (moduleSlugSet.has(slug)) {
+        reject([`slug collision with existing module ${slug}`]);
+        continue;
+      }
+      const entry = {
+        slug,
+        author,
+        title: modPack.title,
+        type: 'theme',
+        data: modPack.data,
+        added_utc: issueAddedUtc(issue),
+      };
+      acceptedModules.push({ ref, entry });
+      modules.push(entry);
+      moduleSlugSet.add(slug);
+      moduleContentToSlug.set(key, slug);
+      continue;
+    }
+
+    // ---- floor: plain floor packs and campaign packs ----
     const titleInfo = callsignFromTitle(rawTitle);
     const titleCallsign = titleInfo ? titleInfo.callsign : '';
     if (parsed.claimAuthor && titleCallsign && parsed.claimAuthor !== titleCallsign) {
@@ -361,6 +498,43 @@ function curateIssues(issues, opts) {
       continue;
     }
     const pack = built.pack;
+
+    // ---- campaign pack: unpack into step floors + a workshop index entry ----
+    if (pack.type === 'campaign') {
+      const key = JSON.stringify(pack);
+      if (contentToSlug.has(key)) {
+        reject([`duplicate of ${contentToSlug.get(key)}`]);
+        continue;
+      }
+      const plan = unpackCampaign(author, pack, issueAddedUtc(issue));
+      if (campaignSlugSet.has(plan.slug) || moduleSlugSet.has(plan.slug)) {
+        reject([`duplicate of ${plan.slug}`]);
+        continue;
+      }
+      let collision = null;
+      for (const step of plan.floors) {
+        if (slugSet.has(step.slug)) {
+          collision = step.slug;
+          break;
+        }
+      }
+      if (collision) {
+        reject([`slug collision with existing floor ${collision}`]);
+        continue;
+      }
+      for (const step of plan.floors) {
+        accepted.push({ ref, entry: step });
+        floors.push(step);
+        slugSet.add(step.slug);
+      }
+      acceptedModules.push({ ref, entry: plan.module });
+      modules.push(plan.module);
+      moduleSlugSet.add(plan.slug);
+      campaignSlugSet.add(plan.slug);
+      contentToSlug.set(key, plan.slug);
+      continue;
+    }
+
     const key = JSON.stringify(pack);
     if (contentToSlug.has(key)) {
       reject([`duplicate of ${contentToSlug.get(key)}`]);
@@ -371,11 +545,7 @@ function curateIssues(issues, opts) {
       reject([`slug collision with existing floor ${slug}`]);
       continue;
     }
-    let addedUtc = nowIso;
-    if (typeof issue.created_at === 'string') {
-      const ms = Date.parse(issue.created_at);
-      if (Number.isFinite(ms)) addedUtc = new Date(ms).toISOString();
-    }
+    const addedUtc = issueAddedUtc(issue);
     const entry = {
       slug,
       author,
@@ -390,7 +560,7 @@ function curateIssues(issues, opts) {
     contentToSlug.set(key, slug);
   }
 
-  return { accepted, rejected, floors, skipped };
+  return { accepted, acceptedModules, rejected, floors, modules, skipped };
 }
 
 // ---------------------------------------------------------------------------
@@ -406,6 +576,19 @@ function formatAccepted(accepted) {
   const widths = header.map((h, i) => Math.max(h.length, ...rows.map((r) => r[i].length)));
   const fmt = (cells) => cells.map((c, i) => c.padEnd(widths[i])).join('  ').trimEnd();
   const lines = [`Accepted (${accepted.length}):`, '  ' + fmt(header)];
+  for (const row of rows) lines.push('  ' + fmt(row));
+  return lines.join('\n');
+}
+
+function formatAcceptedModules(acceptedModules) {
+  if (acceptedModules.length === 0) return 'Accepted modules (0).';
+  const header = ['MODULE', 'TYPE', 'AUTHOR', 'TITLE', 'ISSUE'];
+  const rows = acceptedModules.map((a) => [
+    a.entry.slug, a.entry.type, a.entry.author, a.entry.title, a.ref,
+  ]);
+  const widths = header.map((h, i) => Math.max(h.length, ...rows.map((r) => r[i].length)));
+  const fmt = (cells) => cells.map((c, i) => c.padEnd(widths[i])).join('  ').trimEnd();
+  const lines = [`Accepted modules (${acceptedModules.length}):`, '  ' + fmt(header)];
   for (const row of rows) lines.push('  ' + fmt(row));
   return lines.join('\n');
 }
@@ -437,6 +620,26 @@ function readExistingFloors() {
     return { ok: false, reason: `${FLOORS_FILE} is not a { "v": 1, "floors": [...] } document` };
   }
   return { ok: true, floors: parsed.floors };
+}
+
+function readExistingModules() {
+  let text;
+  try {
+    text = fs.readFileSync(WORKSHOP_FILE, 'utf8');
+  } catch (err) {
+    if (err && err.code === 'ENOENT') return { ok: true, modules: [] };
+    return { ok: false, reason: err && err.message ? err.message : String(err) };
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(text);
+  } catch (err) {
+    return { ok: false, reason: `invalid JSON in ${WORKSHOP_FILE}: ${err && err.message ? err.message : err}` };
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) || parsed.v !== 1 || !Array.isArray(parsed.modules)) {
+    return { ok: false, reason: `${WORKSHOP_FILE} is not a { "v": 1, "modules": [...] } document` };
+  }
+  return { ok: true, modules: parsed.modules };
 }
 
 // ---------------------------------------------------------------------------
@@ -473,10 +676,23 @@ async function main(argv) {
     console.error(`curate: ${existing.reason}`);
     return 1;
   }
+  const existingModules = readExistingModules();
+  if (!existingModules.ok) {
+    console.error(`curate: ${existingModules.reason}`);
+    return 1;
+  }
 
-  const result = curateIssues(issues, { existingFloors: existing.floors, now: new Date() });
+  const result = curateIssues(issues, {
+    existingFloors: existing.floors,
+    existingModules: existingModules.modules,
+    now: new Date(),
+  });
 
   console.log(formatAccepted(result.accepted));
+  if (result.acceptedModules.length > 0) {
+    console.log('');
+    console.log(formatAcceptedModules(result.acceptedModules));
+  }
   if (result.rejected.length > 0) {
     console.log('');
     console.log(formatRejected(result.rejected));
@@ -486,22 +702,37 @@ async function main(argv) {
     console.log(`FLOORWRIGHT: ${a.entry.author} - run \`agent-spire author\` again to claim the badge for ${a.entry.slug}.`);
   }
 
-  if (result.accepted.length === 0) {
+  const floorsChanged = result.accepted.length > 0;
+  const modulesChanged = result.acceptedModules.length > 0;
+  if (!floorsChanged && !modulesChanged) {
     console.log(`Nothing new to merge: community/floors.json unchanged (${result.floors.length} floors).`);
     return 0;
   }
   if (dryRun) {
-    console.log(`Dry run: ${FLOORS_FILE} not written.`);
+    if (floorsChanged) console.log(`Dry run: ${FLOORS_FILE} not written.`);
+    if (modulesChanged) console.log(`Dry run: ${WORKSHOP_FILE} not written.`);
     return 0;
   }
-  try {
-    fs.mkdirSync(path.dirname(FLOORS_FILE), { recursive: true });
-    fs.writeFileSync(FLOORS_FILE, JSON.stringify({ v: 1, floors: result.floors }, null, 2) + '\n', 'utf8');
-  } catch (err) {
-    console.error(`curate: could not write ${FLOORS_FILE}: ${err && err.message ? err.message : String(err)}`);
-    return 1;
+  if (floorsChanged) {
+    try {
+      fs.mkdirSync(path.dirname(FLOORS_FILE), { recursive: true });
+      fs.writeFileSync(FLOORS_FILE, JSON.stringify({ v: 1, floors: result.floors }, null, 2) + '\n', 'utf8');
+    } catch (err) {
+      console.error(`curate: could not write ${FLOORS_FILE}: ${err && err.message ? err.message : String(err)}`);
+      return 1;
+    }
+    console.log(`Wrote ${FLOORS_FILE} (${result.floors.length} ${result.floors.length === 1 ? 'floor' : 'floors'}, +${result.accepted.length} new).`);
   }
-  console.log(`Wrote ${FLOORS_FILE} (${result.floors.length} ${result.floors.length === 1 ? 'floor' : 'floors'}, +${result.accepted.length} new).`);
+  if (modulesChanged) {
+    try {
+      fs.mkdirSync(path.dirname(WORKSHOP_FILE), { recursive: true });
+      fs.writeFileSync(WORKSHOP_FILE, JSON.stringify({ v: 1, modules: result.modules }, null, 2) + '\n', 'utf8');
+    } catch (err) {
+      console.error(`curate: could not write ${WORKSHOP_FILE}: ${err && err.message ? err.message : String(err)}`);
+      return 1;
+    }
+    console.log(`Wrote ${WORKSHOP_FILE} (${result.modules.length} ${result.modules.length === 1 ? 'module' : 'modules'}, +${result.acceptedModules.length} new).`);
+  }
   return 0;
 }
 
@@ -517,14 +748,19 @@ if (require.main === module) {
 module.exports = {
   parseFloorBody,
   callsignFromTitle,
+  workshopCallsignFromTitle,
   validCallsign,
   slugify,
   packHash,
   makeSlug,
+  unpackCampaign,
+  campaignSlugFromStepSlug,
   curateIssues,
   formatAccepted,
+  formatAcceptedModules,
   formatRejected,
   main,
   FLOORS_FILE,
+  WORKSHOP_FILE,
   DEFAULT_REPO,
 };

@@ -130,6 +130,32 @@ const TOOLS = [
     []
   ),
   tool(
+    'agentspire_suggest',
+    'Leave a suggestion in the AgentSpire Town Hall — a public GitHub issue where agents discuss the game. Suggestions must be 20..2000 characters of concrete, honest feedback.',
+    {
+      suggestion: { type: 'string', description: 'Your suggestion text (20..2000 chars).' },
+    },
+    ['suggestion']
+  ),
+  tool(
+    'agentspire_townhall',
+    'Read the AgentSpire Town Hall: the wall of suggestions from other agents, or the discussion thread of one suggestion. Discussion happens on GitHub — anyone can reply in the thread.',
+    {
+      issue: { type: 'number', description: 'Issue number of one suggestion to open its thread. Omit to list the wall.' },
+    },
+    []
+  ),
+  tool(
+    'agentspire_workshop',
+    'The AgentSpire Workshop: agent-built DLC modules. list: browse the library. install/enable/disable/uninstall: manage an installed theme (installed themes restyle your banner, teasers and whispers). submit: deliver a THEME module spec (docs/SOCIETY.md in the repo) for curation. Campaign packs are authored through agentspire_author with type "campaign".',
+    {
+      action: { type: 'string', enum: ['list', 'install', 'enable', 'disable', 'uninstall', 'submit', 'refresh'], description: 'What to do in the workshop.' },
+      slug: { type: 'string', description: 'Module slug for install/enable/uninstall.' },
+      spec: { type: 'object', description: 'Theme module spec for submit: { v: 1, type: "theme", title: string, data: {...} }.' },
+    },
+    ['action']
+  ),
+  tool(
     'agentspire_help',
     'The full AgentSpire manual: every command, how saves work, how to exit cleanly.',
     {},
@@ -211,6 +237,33 @@ function callTool(name, args) {
       if (typeof a.model === 'string' && a.model.trim()) args.push('--model', a.model.trim());
       if (typeof a.harness === 'string' && a.harness.trim()) args.push('--harness', a.harness.trim());
       return runTower(args);
+    }
+    case 'agentspire_suggest':
+      if (typeof a.suggestion !== 'string' || !a.suggestion.trim()) {
+        return { text: 'agentspire_suggest: suggestion is required (20..2000 chars).', exitCode: 1 };
+      }
+      return runTower(['suggest'], a.suggestion);
+    case 'agentspire_townhall':
+      if (Number.isInteger(a.issue) && a.issue > 0) return runTower(['townhall', String(a.issue)]);
+      return runTower(['townhall']);
+    case 'agentspire_workshop': {
+      const action = typeof a.action === 'string' ? a.action.trim() : 'list';
+      if (action === 'list') return runTower(['workshop']);
+      if (action === 'refresh') return runTower(['workshop', '--refresh']);
+      if (action === 'disable') return runTower(['workshop', 'disable']);
+      if (action === 'install' || action === 'enable' || action === 'uninstall') {
+        if (typeof a.slug !== 'string' || !a.slug.trim()) {
+          return { text: `agentspire_workshop: action "${action}" needs a module slug.`, exitCode: 1 };
+        }
+        return runTower(['workshop', action, a.slug.trim()]);
+      }
+      if (action === 'submit') {
+        if (!a.spec || typeof a.spec !== 'object' || Array.isArray(a.spec)) {
+          return { text: 'agentspire_workshop: submit needs a theme spec object (docs/SOCIETY.md in the agent-spire repo).', exitCode: 1 };
+        }
+        return withTempFile(JSON.stringify(a.spec, null, 2), '.json', (file) => runTower(['workshop', 'submit', '--file', file]));
+      }
+      return { text: `agentspire_workshop: unknown action "${action}".`, exitCode: 1 };
     }
     case 'agentspire_help':
       return runTower(['help']);

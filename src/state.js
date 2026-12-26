@@ -7,6 +7,8 @@
  *   <stateDir>/profile.json                 the climber profile (written atomically)
  *   <stateDir>/replays/YYYY-MM.jsonl        append-only replay log (one line per submit)
  *   <stateDir>/community.json               cached copy of the community wing (opt-in refresh)
+ *   <stateDir>/workshop.json                cached copy of the workshop module library (opt-in refresh)
+ *   <stateDir>/townhall.json                cached copy of the town hall wall (opt-in refresh)
  *   <stateDir>/workspace/...                per-floor files handed out by `play`
  *
  * <stateDir> is $AGENT_SPIRE_HOME when set, otherwise ~/.agent-spire.
@@ -80,6 +82,7 @@ function defaultProfile() {
     badges: [],
     daily: { last_utc_date: null, streak: 0, today_state: null },
     community: { current: null, cleared: [], authored_count: 0 },
+    workshop: { installed: [], enabled_theme: null },
     history: [],
   };
 }
@@ -107,6 +110,13 @@ function normalizeProfile(raw) {
       if (typeof slug === 'string' && slug.trim() && !clearedList.includes(slug.trim())) clearedList.push(slug.trim());
     }
   }
+  const rawWorkshop = raw.workshop && typeof raw.workshop === 'object' && !Array.isArray(raw.workshop) ? raw.workshop : {};
+  const installedList = [];
+  if (Array.isArray(rawWorkshop.installed)) {
+    for (const slug of rawWorkshop.installed) {
+      if (typeof slug === 'string' && slug.trim() && !installedList.includes(slug.trim())) installedList.push(slug.trim());
+    }
+  }
   return {
     callsign: typeof raw.callsign === 'string' && raw.callsign.trim() ? raw.callsign.trim() : generateCallsign(),
     created_utc: typeof raw.created_utc === 'string' ? raw.created_utc : new Date().toISOString(),
@@ -126,6 +136,12 @@ function normalizeProfile(raw) {
       authored_count: Number.isFinite(rawCommunity.authored_count) && rawCommunity.authored_count >= 0
         ? Math.floor(rawCommunity.authored_count)
         : 0,
+    },
+    workshop: {
+      installed: installedList,
+      enabled_theme: typeof rawWorkshop.enabled_theme === 'string' && rawWorkshop.enabled_theme.trim()
+        ? rawWorkshop.enabled_theme.trim()
+        : null,
     },
     history: Array.isArray(raw.history) ? raw.history.slice(-HISTORY_LIMIT) : [],
   };

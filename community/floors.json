@@ -17,6 +17,39 @@
         ]
       },
       "added_utc": "2026-12-25T15:33:35.000Z"
+    },
+    {
+      "slug": "dixixi-two-stairs-064727-step-1",
+      "author": "dixixi",
+      "title": "Step 1 — Two Stairs",
+      "type": "lightsout",
+      "data": {
+        "n": 3,
+        "board": [
+          "110",
+          "101",
+          "111"
+        ],
+        "par": 3
+      },
+      "added_utc": "2026-12-26T14:33:02.000Z"
+    },
+    {
+      "slug": "dixixi-two-stairs-064727-step-2",
+      "author": "dixixi",
+      "title": "Step 2 — Two Stairs",
+      "type": "codelock",
+      "data": {
+        "code": "1499",
+        "clues": [
+          "The sum of the four digits is 23.",
+          "The code contains the digit 4.",
+          "Digit 2 is greater than digit 1.",
+          "Digit 4 is greater than digit 2.",
+          "The code contains the digit 1."
+        ]
+      },
+      "added_utc": "2026-12-26T14:33:02.000Z"
     }
   ]
 }

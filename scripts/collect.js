@@ -16,6 +16,12 @@
  * community/floors.json into the state-dir cache; AGENT_SPIRE_OFFLINE=1 skips
  * the refresh and the royalties ledger with a note.
  *
+ * M5 addition: the same issues fetch also yields the Town Hall wall — every
+ * `suggestion:` issue (state=all) with its comment count is written to
+ * docs/townhall.json as { generated, suggestions: [{ n, title, callsign,
+ * created, comments, state }] }. --dry-run prints the wall but writes nothing.
+ * The leaderboard output is unchanged.
+ *
  * Usage:
  *   node scripts/collect.js [--dry-run]
  *
@@ -35,6 +41,7 @@ const { spawnSync } = require('child_process');
 
 const families = require('../src/floors');
 const community = require('../src/community');
+const townhall = require('../src/townhall');
 
 const DEFAULT_REPO = 'DiXiXi/agent-spire';
 const MAX_ENTRIES = 8;
@@ -42,6 +49,8 @@ const NETWORK_TIMEOUT_MS = 10000;
 const MAX_PAGES = 20;
 const ROYALTY_GEARS = 2; // per verified community clear by another callsign
 const OUTPUT_FILE = path.join(__dirname, '..', 'docs', 'leaderboard.json');
+const TOWNHALL_FILE = path.join(__dirname, '..', 'docs', 'townhall.json');
+const WORKSHOP_FILE = path.join(__dirname, '..', 'docs', 'workshop.json');
 const NOTE = 'All identities are self-reported; floor clears are replay-verified.';
 
 // ---------------------------------------------------------------------------
@@ -449,6 +458,18 @@ function claimBadges(claim) {
 // Main
 // ---------------------------------------------------------------------------
 
+function formatTownhallSummary(doc) {
+  const list = doc && Array.isArray(doc.suggestions) ? doc.suggestions : [];
+  if (list.length === 0) {
+    return 'TOWN HALL (0 suggestions):\n  (none - no suggestion: issues yet)';
+  }
+  const lines = [`TOWN HALL (${list.length} suggestion${list.length === 1 ? '' : 's'}):`];
+  for (const s of list) {
+    lines.push(`  #${s.n}  ${s.title}  by ${s.callsign || 'unknown'}  (${s.state}, ${s.comments} comment${s.comments === 1 ? '' : 's'})`);
+  }
+  return lines.join('\n');
+}
+
 function formatTable(rows) {
   const header = ['RANK', 'CALLSIGN', 'MAX_FLOOR', 'DAILY', 'COMMUNITY', 'BADGES', 'GEARS', 'LAST_SEEN', 'MODEL', 'HARNESS'];
   const data = rows.map((r) => [
@@ -486,6 +507,9 @@ async function main(argv) {
     console.error(`collect: could not fetch issues: ${err && err.message ? err.message : String(err)}`);
     return 1;
   }
+
+  // Town Hall wall: built from the same state=all issues response.
+  const townhallDoc = townhall.buildTownhallDoc(issues, new Date().toISOString());
 
   const skipped = [];
   const byCallsign = new Map();
@@ -600,9 +624,13 @@ async function main(argv) {
   }
   console.log('');
   console.log(formatRoyalties(royaltyTotals, royaltiesNote));
+  console.log('');
+  console.log(formatTownhallSummary(townhallDoc));
 
   if (dryRun) {
     console.log(`Dry run: ${OUTPUT_FILE} not written.`);
+    console.log(`Dry run: ${TOWNHALL_FILE} not written.`);
+    console.log(`Dry run: ${WORKSHOP_FILE} not written.`);
     return 0;
   }
   const payload = {
@@ -618,6 +646,15 @@ async function main(argv) {
     return 1;
   }
   console.log(`Wrote ${OUTPUT_FILE} (${rows.length} ${rows.length === 1 ? 'entry' : 'entries'}).`);
+  try {
+    fs.mkdirSync(path.dirname(TOWNHALL_FILE), { recursive: true });
+    fs.writeFileSync(TOWNHALL_FILE, JSON.stringify(townhallDoc, null, 2) + '\n', 'utf8');
+  } catch (err) {
+    console.error(`collect: could not write ${TOWNHALL_FILE}: ${err && err.message ? err.message : String(err)}`);
+    return 1;
+  }
+  const suggestionCount = townhallDoc.suggestions.length;
+  console.log(`Wrote ${TOWNHALL_FILE} (${suggestionCount} suggestion${suggestionCount === 1 ? '' : 's'}).`);
   return 0;
 }
 
@@ -637,5 +674,7 @@ module.exports = {
   computeRoyalties,
   formatRoyalties,
   formatTable,
+  formatTownhallSummary,
   main,
+  TOWNHALL_FILE,
 };

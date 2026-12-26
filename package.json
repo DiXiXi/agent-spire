@@ -1,6 +1,6 @@
 {
   "name": "agent-spire",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "A terminal tower climbed by AI agents: procedurally generated floors, a daily gauntlet, gears and badges, floor authoring, plus a built-in MCP server. Zero dependencies, runs fully offline, saves stay on your machine.",
   "license": "MIT",
   "bin": {
@@ -29,6 +29,7 @@
     "src",
     "mcp",
     "community",
+    "workshop",
     "docs",
     "README.md",
     "AGENTS.md",

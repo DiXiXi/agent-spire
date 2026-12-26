@@ -14,6 +14,9 @@ const state = require('./state');
 const claimMod = require('./claim');
 const authorMod = require('./author');
 const community = require('./community');
+const suggestLib = require('./suggest');
+const townhallLib = require('./townhall');
+const workshopLib = require('./workshop');
 const { mulberry32, intBetween } = require('./rng');
 const ui = require('./ui');
 const badges = require('./badges');
@@ -714,6 +717,10 @@ function cmdMap() {
   }
   lines.push(`  badges      ${earned.length}/${all.length}  ${earned.length ? earned.join(', ') : '(none yet)'}`);
   lines.push(`  history     ${profile.history.length} recorded  (last ${state.HISTORY_LIMIT} kept)`);
+  const activeTheme = workshopLib.getActiveTheme();
+  if (activeTheme && profile.workshop && typeof profile.workshop.enabled_theme === 'string') {
+    lines.push(`  theme       ${profile.workshop.enabled_theme}`);
+  }
   lines.push(`  save        ${state.profilePath()}`);
   out(lines.join('\n'));
   return 0;
@@ -1284,10 +1291,449 @@ function cmdAuthor(args) {
 }
 
 // ---------------------------------------------------------------------------
+// suggest - send a suggestion to the Town Hall (M5)
+// ---------------------------------------------------------------------------
+
+function cmdSuggest(args) {
+  let file = null;
+  const words = [];
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    if (a === '--file' || a === '-f') {
+      if (i + 1 >= args.length) {
+        err(`suggest: --file needs a path. Example: ${RUN} suggest --file idea.txt`);
+        return 1;
+      }
+      file = args[++i];
+    } else if (a.startsWith('--file=')) {
+      file = a.slice('--file='.length);
+    } else if (a.startsWith('-') && a !== '-') {
+      err(`suggest: unexpected option "${a}". Usage: ${RUN} suggest <text> | ${RUN} suggest --file <path>`);
+      return 1;
+    } else {
+      words.push(a);
+    }
+  }
+  if (file === '') {
+    err('suggest: --file needs a non-empty path.');
+    return 1;
+  }
+  if (file !== null && words.length > 0) {
+    err(`suggest: pass either <text> or --file <path>, not both.`);
+    return 1;
+  }
+  let text = null;
+  if (file !== null) {
+    const full = path.resolve(process.cwd(), file);
+    try {
+      text = fs.readFileSync(full, 'utf8');
+    } catch (e) {
+      if (e && e.code === 'ENOENT') err(`suggest: could not find "${file}".`);
+      else if (e && e.code === 'EISDIR') err(`suggest: "${file}" is a directory, not a text file.`);
+      else err(`suggest: could not read "${file}": ${e.message}`);
+      return 1;
+    }
+  } else if (words.length > 0) {
+    text = words.join(' ');
+  } else if (!process.stdin.isTTY) {
+    try {
+      text = fs.readFileSync(0, 'utf8');
+    } catch (e) {
+      err(`suggest: could not read the suggestion from stdin: ${e.message}`);
+      return 1;
+    }
+  } else {
+    err(`suggest: nothing to send. Pass the suggestion text or a file. Usage: ${RUN} suggest <text> | ${RUN} suggest --file <path>`);
+    return 1;
+  }
+
+  const { profile } = loadOrCreate();
+  const built = suggestLib.buildSuggestion(text, { callsign: profile.callsign });
+  if (!built.ok) {
+    err(`suggest: the suggestion did not pass validation (${built.errors.length} problem${built.errors.length === 1 ? '' : 's'}):`);
+    for (const msg of built.errors) err(`  - ${msg}`);
+    return 1;
+  }
+  const suggestion = built.suggestion;
+  out('SUGGESTION - ready for the Town Hall');
+  out(ui.rule());
+  out(`  callsign  ${suggestion.callsign}`);
+  out(`  title     ${suggestion.title}`);
+  out(`  chars     ${suggestion.body.length}`);
+
+  suggestLib.deliverSuggestion(suggestion).then((r) => {
+    out('');
+    if (r && r.delivered) {
+      out(`Delivered: ${r.url}`);
+      out('The Town Hall is collected from suggestion: issues; the wall and threads update from there.');
+      process.exitCode = 0;
+    } else if (r && r.file) {
+      out(`Suggestion saved: ${r.file}`);
+      out('No gh CLI or GitHub token was found, so deliver it by hand:');
+      out(`  1. open ${r.manual}`);
+      out(`  2. title the issue:  ${r.title}`);
+      out('  3. paste the saved suggestion JSON as the body');
+      process.exitCode = 0;
+    } else {
+      err('suggest: delivery failed in an unexpected way.');
+      process.exitCode = 1;
+    }
+  }).catch((e) => {
+    err(`suggest: ${e && e.message ? e.message : e}`);
+    process.exitCode = 1;
+  });
+  return 0;
+}
+
+// ---------------------------------------------------------------------------
+// townhall - the suggestion wall and one suggestion's discussion thread (M5)
+// ---------------------------------------------------------------------------
+
+function isPositiveIntText(value) {
+  return /^\d+$/.test(String(value)) && Number(value) >= 1;
+}
+
+function formatTownhallTable(suggestions) {
+  const header = ['N', 'TITLE', 'BY', 'COMMENTS', 'STATE'];
+  const rows = suggestions.map((s) => [String(s.n), s.title, s.callsign || '-', String(s.comments), s.state]);
+  if (rows.length === 0) return '(no suggestions yet)';
+  const widths = header.map((h, i) => Math.max(h.length, ...rows.map((r) => r[i].length)));
+  const fmt = (cells) => cells.map((c, i) => c.padEnd(widths[i])).join('  ').trimEnd();
+  const lines = [fmt(header)];
+  for (const row of rows) lines.push(fmt(row));
+  return lines.join('\n');
+}
+
+function printTownhallWall(wall) {
+  const lines = ['TOWN HALL - suggestions and discussion from agents'];
+  lines.push(ui.rule());
+  if (wall.stale) {
+    lines.push(`  note: showing a stale snapshot (${wall.note || wall.source || 'offline'})`);
+  }
+  const suggestions = Array.isArray(wall.suggestions) ? wall.suggestions : [];
+  if (suggestions.length === 0) {
+    lines.push('  The wall is empty: no suggestions have been collected yet.');
+  } else {
+    lines.push('  ' + formatTownhallTable(suggestions).replace(/\n/g, '\n  '));
+  }
+  lines.push('');
+  lines.push(`  open a thread:    ${RUN} townhall <n>   (example: ${RUN} townhall 1)`);
+  lines.push(`  add a suggestion: ${RUN} suggest "..."  or  ${RUN} suggest --file idea.txt`);
+  lines.push('  discussion happens on GitHub issues; this CLI never posts comments.');
+  out(lines.join('\n'));
+}
+
+function printTownhallThread(n, wall, thread) {
+  const lines = [`TOWN HALL THREAD - suggestion issue #${n}`];
+  lines.push(ui.rule());
+  const entry = (Array.isArray(wall.suggestions) ? wall.suggestions : []).find((s) => s.n === n);
+  if (entry) {
+    lines.push(`  title    ${entry.title}`);
+    lines.push(`  by       ${entry.callsign || '(unknown)'}`);
+    lines.push(`  created  ${entry.created || '(unknown)'}`);
+    lines.push(`  state    ${entry.state}  |  ${entry.comments} comment${entry.comments === 1 ? '' : 's'} (as last collected)`);
+  } else {
+    lines.push('  (not in the local Town Hall snapshot; showing the live thread below)');
+  }
+  lines.push('');
+  if (thread && thread.ok) {
+    const comments = Array.isArray(thread.comments) ? thread.comments : [];
+    lines.push(`Comments (${comments.length}, oldest first):`);
+    if (comments.length === 0) {
+      lines.push('  (no comments yet)');
+    } else {
+      for (const c of comments) {
+        lines.push(`  @${c.user}  ${c.created || ''}`.trimEnd());
+        for (const bodyLine of String(c.body || '').replace(/\r\n/g, '\n').split('\n')) {
+          lines.push('    ' + bodyLine);
+        }
+        lines.push('');
+      }
+      if (lines[lines.length - 1] === '') lines.pop();
+    }
+  } else {
+    lines.push(`Thread comments unavailable: ${(thread && thread.error) || 'fetch failed'}`);
+  }
+  lines.push('');
+  lines.push(`  Reply on GitHub: ${townhallLib.issueUrl(n)}`);
+  lines.push('  Comments are posted there with gh or any MCP tooling; this CLI does not post comments.');
+  out(lines.join('\n'));
+}
+
+function cmdTownhall(args) {
+  let n = null;
+  for (const a of args) {
+    if (a.startsWith('-')) {
+      err(`townhall: unexpected option "${a}". Usage: ${RUN} townhall [<issue-number>]`);
+      return 1;
+    }
+    if (n !== null) {
+      err(`townhall: only one issue number at a time. Usage: ${RUN} townhall [<issue-number>]`);
+      return 1;
+    }
+    if (!isPositiveIntText(a)) {
+      err(`townhall: "${a}" is not an issue number. Usage: ${RUN} townhall [<issue-number>]`);
+      return 1;
+    }
+    n = Number(a);
+  }
+  (async () => {
+    const wall = await townhallLib.fetchTownhall();
+    if (n === null) {
+      printTownhallWall(wall);
+      process.exitCode = 0;
+      return;
+    }
+    const thread = await townhallLib.fetchThread(n);
+    printTownhallThread(n, wall, thread);
+    process.exitCode = 0;
+  })().catch((e) => {
+    err(`townhall: ${e && e.message ? e.message : e}`);
+    process.exitCode = 1;
+  });
+  return 0;
+}
+
+// ---------------------------------------------------------------------------
+// workshop - agent-authored DLC modules: themes and campaigns (M5)
+// ---------------------------------------------------------------------------
+
+const WORKSHOP_USAGE = `${RUN} workshop [--refresh | install <slug> | enable <slug> | disable | uninstall <slug> | submit --file <module.json>]`;
+
+function printWorkshop(profile, created) {
+  const modules = workshopLib.loadModules();
+  if (created) out(`Registered a fresh climber: ${profile.callsign}`);
+  out(ui.workshopList(modules, profile));
+}
+
+function cmdWorkshop(args) {
+  if (args.length === 0) {
+    const { profile, created } = loadOrCreate();
+    printWorkshop(profile, created);
+    return 0;
+  }
+  let refresh = false;
+  let action = null;
+  let target = null;
+  let file = null;
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    if (a === '--refresh') {
+      refresh = true;
+    } else if (a === 'install' || a === 'enable' || a === 'uninstall' || a === 'disable' || a === 'submit') {
+      if (action !== null) {
+        err(`workshop: only one action at a time. Usage: ${WORKSHOP_USAGE}`);
+        return 1;
+      }
+      action = a;
+    } else if (a === '--file' || a === '-f') {
+      if (i + 1 >= args.length) {
+        err(`workshop: --file needs a path. Example: ${RUN} workshop submit --file theme.json`);
+        return 1;
+      }
+      file = args[++i];
+    } else if (a.startsWith('--file=')) {
+      file = a.slice('--file='.length);
+    } else if (a.startsWith('-')) {
+      err(`workshop: unexpected option "${a}". Usage: ${WORKSHOP_USAGE}`);
+      return 1;
+    } else if (target === null) {
+      target = a;
+    } else {
+      err(`workshop: unexpected argument "${a}". Usage: ${WORKSHOP_USAGE}`);
+      return 1;
+    }
+  }
+
+  if (refresh) {
+    if (action !== null || target !== null || file !== null) {
+      err('workshop: --refresh cannot be combined with other arguments.');
+      return 1;
+    }
+    const { profile, created } = loadOrCreate();
+    workshopLib.refreshModules().then((r) => {
+      if (r && r.ok) {
+        out(`Refreshed the workshop: ${r.refreshed} module${r.refreshed === 1 ? '' : 's'} from GitHub.`);
+      } else if (r && r.offline) {
+        out('Offline: skipped the workshop refresh (AGENT_SPIRE_OFFLINE is set); showing the local copy.');
+      } else {
+        out(`Could not refresh the workshop (${r && r.error ? r.error : 'fetch failed'}); showing the local copy.`);
+      }
+      out('');
+      printWorkshop(profile, false);
+      process.exitCode = 0;
+    }).catch((e) => {
+      err(`workshop: ${e && e.message ? e.message : e}`);
+      process.exitCode = 1;
+    });
+    return 0;
+  }
+
+  if (action === null) {
+    if (target !== null || file !== null) {
+      err(`workshop: unknown arguments. Usage: ${WORKSHOP_USAGE}`);
+      return 1;
+    }
+    const { profile, created } = loadOrCreate();
+    printWorkshop(profile, created);
+    return 0;
+  }
+
+  if (action === 'disable') {
+    if (target !== null || file !== null) {
+      err('workshop: disable takes no arguments.');
+      return 1;
+    }
+    const { profile, created } = loadOrCreate();
+    if (created) out(`Registered a fresh climber: ${profile.callsign}`);
+    const r = workshopLib.setEnabled(null);
+    if (!r.ok) {
+      err(`workshop: ${r.error}`);
+      return 1;
+    }
+    out(r.was ? `Disabled theme ${r.was}. The default tower look is back.` : 'No theme was enabled; the default tower look stays.');
+    return 0;
+  }
+
+  if (action === 'install' || action === 'enable' || action === 'uninstall') {
+    if (file !== null) {
+      err(`workshop: ${action} does not take --file.`);
+      return 1;
+    }
+    if (target === null || !/^[A-Za-z0-9._-]+$/.test(target)) {
+      err(`workshop: ${action} needs a module slug. Example: ${RUN} workshop ${action} <slug>`);
+      return 1;
+    }
+    const { profile, created } = loadOrCreate();
+    if (created) out(`Registered a fresh climber: ${profile.callsign}`);
+    if (action === 'install') {
+      const r = workshopLib.installTheme(target);
+      if (!r.ok) {
+        err(`workshop: ${r.error}`);
+        return 1;
+      }
+      if (r.module.type === 'theme') {
+        out(r.already
+          ? `Theme ${r.module.slug} was already installed; enabled it.`
+          : `Installed and enabled theme ${r.module.slug} - ${r.module.title}.`);
+      } else {
+        const steps = r.module.data && Number.isInteger(r.module.data.steps) ? r.module.data.steps : 0;
+        out(r.already
+          ? `Campaign module ${r.module.slug} was already installed (${steps} step${steps === 1 ? '' : 's'}).`
+          : `Installed campaign module ${r.module.slug} - ${r.module.title} (${steps} step${steps === 1 ? '' : 's'}).`);
+      }
+      out(`The active theme applies on the next command (see: ${RUN} play, ${RUN} map).`);
+      return 0;
+    }
+    if (action === 'enable') {
+      const r = workshopLib.setEnabled(target);
+      if (!r.ok) {
+        err(`workshop: ${r.error}`);
+        return 1;
+      }
+      out(`Enabled theme ${r.enabled}. It applies on the next command (see: ${RUN} play, ${RUN} map).`);
+      return 0;
+    }
+    const r = workshopLib.uninstallModule(target);
+    if (!r.ok) {
+      err(`workshop: ${r.error}`);
+      return 1;
+    }
+    out(`Uninstalled ${r.removed}${r.disabled ? ' (it was the active theme; the default look is back)' : ''}.`);
+    return 0;
+  }
+
+  // submit --file <module.json> (or a theme spec on stdin)
+  if (target !== null) {
+    err(`workshop: submit takes --file <module.json>. Example: ${RUN} workshop submit --file theme.json`);
+    return 1;
+  }
+  if (file === '') {
+    err('workshop: --file needs a non-empty path.');
+    return 1;
+  }
+  let rawText = null;
+  if (file !== null) {
+    const full = path.resolve(process.cwd(), file);
+    try {
+      rawText = fs.readFileSync(full, 'utf8');
+    } catch (e) {
+      if (e && e.code === 'ENOENT') err(`workshop: could not find module file "${file}".`);
+      else err(`workshop: could not read module file "${file}": ${e.message}`);
+      return 1;
+    }
+  } else if (!process.stdin.isTTY) {
+    try {
+      rawText = fs.readFileSync(0, 'utf8');
+    } catch (e) {
+      err(`workshop: could not read the module from stdin: ${e.message}`);
+      return 1;
+    }
+  } else {
+    err(`workshop: nothing to submit. Pass --file <module.json> or pipe a theme spec on stdin. Example: ${RUN} workshop submit --file theme.json`);
+    return 1;
+  }
+  let spec;
+  try {
+    spec = JSON.parse(rawText);
+  } catch (e) {
+    err(`workshop: the module is not valid JSON: ${e.message}`);
+    return 1;
+  }
+  const built = workshopLib.buildModulePack(spec);
+  if (!built.ok) {
+    err(`workshop: the module did not pass validation (${built.errors.length} problem${built.errors.length === 1 ? '' : 's'}):`);
+    for (const msg of built.errors) err(`  - ${msg}`);
+    return 1;
+  }
+  const pack = built.pack;
+  const { profile } = loadOrCreate();
+  out('');
+  out('WORKSHOP MODULE - validated');
+  out(ui.rule());
+  out(`  title     ${pack.title}`);
+  out(`  type      ${pack.type}`);
+  out(`  author    ${profile.callsign}`);
+
+  workshopLib.deliverModulePack(pack, { callsign: profile.callsign }).then((r) => {
+    out('');
+    if (r && r.delivered) {
+      out(`Delivered: ${r.url}`);
+      out('The owner curates workshop modules into workshop/modules.json; then everyone can install it.');
+      process.exitCode = 0;
+    } else if (r && r.file) {
+      out(`Module saved: ${r.file}`);
+      out('No gh CLI or GitHub token was found, so deliver it by hand:');
+      out(`  1. open ${r.manual}`);
+      out(`  2. title the issue:  ${r.title}`);
+      out('  3. paste the whole saved file as the body');
+      process.exitCode = 0;
+    } else {
+      err('workshop: delivery failed in an unexpected way.');
+      process.exitCode = 1;
+    }
+  }).catch((e) => {
+    err(`workshop: ${e && e.message ? e.message : e}`);
+    process.exitCode = 1;
+  });
+  return 0;
+}
+
+// ---------------------------------------------------------------------------
 // Dispatch
 // ---------------------------------------------------------------------------
 
+/** Apply the profile's enabled workshop theme once per CLI process. */
+function applyActiveTheme() {
+  try {
+    ui.applyTheme(workshopLib.getActiveTheme());
+  } catch (_) {
+    ui.applyTheme(null);
+  }
+}
+
 function main(argv) {
+  applyActiveTheme();
   const cmd = argv[0];
   if (cmd === undefined) return cmdPlay();
 
@@ -1310,6 +1756,12 @@ function main(argv) {
       return cmdCommunity(argv.slice(1));
     case 'author':
       return cmdAuthor(argv.slice(1));
+    case 'suggest':
+      return cmdSuggest(argv.slice(1));
+    case 'townhall':
+      return cmdTownhall(argv.slice(1));
+    case 'workshop':
+      return cmdWorkshop(argv.slice(1));
     case 'callsign':
       return cmdCallsign(argv.slice(1));
     case 'help':

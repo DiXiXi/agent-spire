@@ -36,7 +36,11 @@ const repair = require('./floors/repair');
 const golf = require('./floors/golf');
 
 const PACK_VERSION = 1;
-const TYPES = ['codelock', 'lightsout', 'repair', 'golf'];
+const FLOOR_TYPES = ['codelock', 'lightsout', 'repair', 'golf'];
+const CAMPAIGN_TYPE = 'campaign';
+const TYPES = FLOOR_TYPES.concat([CAMPAIGN_TYPE]);
+const CAMPAIGN_STEPS_MIN = 2;
+const CAMPAIGN_STEPS_MAX = 8;
 const REPAIR_TEMPLATES = ['wordstats', 'logparse', 'filenames'];
 const REPAIR_BUGS = ['offbyone', 'swapargs', 'wrongop', 'wrongcondition'];
 const GOLF_SPECS = ['digitsum', 'fizzbuzz', 'staircase'];
@@ -273,16 +277,53 @@ function validateGolf(data, errors) {
   return { spec: data.spec, cases, par: data.par };
 }
 
+function validateCampaign(data, errors) {
+  let ok = true;
+  if (!Array.isArray(data.steps)) {
+    errors.push(`campaign: data.steps must be an array of ${CAMPAIGN_STEPS_MIN}-${CAMPAIGN_STEPS_MAX} steps`);
+    return null;
+  }
+  if (data.steps.length < CAMPAIGN_STEPS_MIN || data.steps.length > CAMPAIGN_STEPS_MAX) {
+    errors.push(`campaign: data.steps must hold ${CAMPAIGN_STEPS_MIN}-${CAMPAIGN_STEPS_MAX} steps (got ${data.steps.length})`);
+    ok = false;
+  }
+  const steps = [];
+  for (let i = 0; i < data.steps.length; i++) {
+    const raw = data.steps[i];
+    const where = `campaign: step ${i + 1}`;
+    if (!isPlainObject(raw)) {
+      errors.push(`${where} must be an object { "pack": { ... } }`);
+      ok = false;
+      continue;
+    }
+    if (!isPlainObject(raw.pack)) {
+      errors.push(`${where} must carry a "pack" object`);
+      ok = false;
+      continue;
+    }
+    if (raw.pack.type === CAMPAIGN_TYPE) {
+      errors.push(`${where} cannot be a campaign (steps must be plain floor packs)`);
+      ok = false;
+      continue;
+    }
+    const built = validatePackSpec(raw.pack, { allowCampaign: false });
+    if (!built.ok) {
+      for (const e of built.errors) errors.push(`${where} pack: ${e}`);
+      ok = false;
+      continue;
+    }
+    steps.push({ pack: built.pack });
+  }
+  if (!ok || steps.length !== data.steps.length) return null;
+  return { steps };
+}
+
 // ---------------------------------------------------------------------------
 // buildFloorPack
 // ---------------------------------------------------------------------------
 
-/**
- * Validate and normalize a floor pack spec: { v?: 1, type, title, data }.
- * Returns { ok: boolean, errors: string[], pack: object|null }.
- * Never throws on invalid data.
- */
-function buildFloorPack(spec) {
+function validatePackSpec(spec, options) {
+  const opts = isPlainObject(options) ? options : {};
   const errors = [];
   try {
     if (!isPlainObject(spec)) {
@@ -292,8 +333,9 @@ function buildFloorPack(spec) {
       errors.push(`v must be ${PACK_VERSION} (got ${JSON.stringify(spec.v)})`);
     }
     const type = spec.type;
-    if (typeof type !== 'string' || !TYPES.includes(type)) {
-      errors.push(`type must be one of: ${TYPES.join(', ')}`);
+    const allowedTypes = opts.allowCampaign === false ? FLOOR_TYPES : TYPES;
+    if (typeof type !== 'string' || !allowedTypes.includes(type)) {
+      errors.push(`type must be one of: ${allowedTypes.join(', ')}`);
     }
     let title = '';
     if (typeof spec.title !== 'string') {
@@ -314,6 +356,7 @@ function buildFloorPack(spec) {
     else if (type === 'lightsout') data = validateLightsout(spec.data, errors);
     else if (type === 'repair') data = validateRepair(spec.data, errors);
     else if (type === 'golf') data = validateGolf(spec.data, errors);
+    else if (type === CAMPAIGN_TYPE && opts.allowCampaign !== false) data = validateCampaign(spec.data, errors);
 
     const pack = {
       v: PACK_VERSION,
@@ -335,6 +378,17 @@ function buildFloorPack(spec) {
   }
 }
 
+/**
+ * Validate and normalize a floor pack spec: { v?: 1, type, title, data }.
+ * Types: codelock, lightsout, repair, golf, and campaign (2-8 steps, each a
+ * plain floor pack validated by the same rules).
+ * Returns { ok: boolean, errors: string[], pack: object|null }.
+ * Never throws on invalid data.
+ */
+function buildFloorPack(spec) {
+  return validatePackSpec(spec, { allowCampaign: true });
+}
+
 /** One-line human summary of a validated pack, for CLI output. */
 function summarizePack(pack) {
   if (!pack || typeof pack !== 'object') return '';
@@ -343,6 +397,11 @@ function summarizePack(pack) {
   if (pack.type === 'lightsout') return `${d.n}x${d.n} lights-out board, par ${d.par}`;
   if (pack.type === 'repair') return `${d.template} / ${d.bug} / seed ${d.seed}`;
   if (pack.type === 'golf') return `${d.spec}, ${Array.isArray(d.cases) ? d.cases.length : 0} cases, par ${d.par} bytes`;
+  if (pack.type === CAMPAIGN_TYPE) {
+    const steps = Array.isArray(d.steps) ? d.steps : [];
+    const types = steps.map((s) => (s && s.pack && s.pack.type) || '?');
+    return `campaign, ${steps.length} step${steps.length === 1 ? '' : 's'} (${types.join(', ')})`;
+  }
   return '';
 }
 
@@ -354,7 +413,8 @@ function summarizePack(pack) {
 function renderFloorIssue(pack, callsign) {
   const author = String(callsign || '').replace(/[\r\n]+/g, ' ').trim();
   const titleText = String(pack && typeof pack.title === 'string' ? pack.title : 'floor').replace(/[\r\n]+/g, ' ').trim();
-  const issueTitle = `floor: ${author}: ${titleText}`;
+  const suffix = pack && pack.type === CAMPAIGN_TYPE ? ' (campaign)' : '';
+  const issueTitle = `floor: ${author}: ${titleText}${suffix}`;
   const body = `${BODY_HEADER}\n\n\`\`\`json\n${JSON.stringify(pack)}${BODY_SUFFIX}\n\nclaim_author: ${author}\n`;
   return { title: issueTitle, body };
 }
@@ -567,7 +627,11 @@ module.exports = {
   renderFloorIssue,
   summarizePack,
   PACK_VERSION,
+  FLOOR_TYPES,
   TYPES,
+  CAMPAIGN_TYPE,
+  CAMPAIGN_STEPS_MIN,
+  CAMPAIGN_STEPS_MAX,
   REPAIR_TEMPLATES,
   REPAIR_BUGS,
   GOLF_SPECS,

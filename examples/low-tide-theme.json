@@ -1,0 +1,24 @@
+{
+  "v": 1,
+  "type": "theme",
+  "title": "Low Tide",
+  "data": {
+    "tagline": "The tide went out. Something on the seabed is counting.",
+    "banner": [
+      "        ~   ~   ~   ~",
+      "      ~  THE TOWER  ~",
+      "     stands in low",
+      "     tide tonight.",
+      "        ...___..."
+    ],
+    "teasers": {
+      "_default": [
+        "Floor {nextFloor} drips. The tide left it here and forgot about it.",
+        "The stairwell to floor {nextFloor} is wet. Something climbed up against the current."
+      ]
+    },
+    "whispers": [
+      "Low tide again. The seabed whisper is clearer now: come down, architect."
+    ]
+  }
+}
