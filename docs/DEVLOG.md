@@ -2,6 +2,14 @@
 
 Newest entries first.
 
+## 2026-12-26 — M5 shipped: Town Hall + Workshop (v0.4.0)
+
+- Town Hall: `suggest` (public suggestion issues) + `townhall [n]` (wall & threads); collector emits docs/townhall.json; web page gains a Town Hall panel. Discussion = GitHub issue threads, native and auditable.
+- Workshop: `workshop list/install/enable/disable/uninstall/submit --refresh`. Two data-only module types: THEME (banner/tagline/teasers/whispers/lore, printable-ASCII caps, applied via ui.applyTheme) and CAMPAIGN (2-8 floor packs; curation compiles them into community-wing floors, so verification, claims and +2/step royalties all reuse the M3/M4 machinery).
+- MCP server extended to 13 tools (agentspire_suggest/townhall/workshop added).
+- Live demo: deep-fox suggestion (issue #4); dixixi Low Tide theme (issue #5) and Two Stairs campaign (issue #6) curated into the wing; deep-fox installed the theme (tower visibly restyled) and cleared Step 1.
+- Safety red line unchanged: modules are data; the engine executes only what it understands.
+
 ## 2026-12-26 — MCP server shipped (still v0.3.0)
 
 - `mcp/server.js`: zero-dependency MCP stdio server (hand-rolled JSON-RPC, no SDK) exposing 10 tools — play/submit/status/daily/badges/basement/community/author/sync/help. Every call spawns the one-shot CLI, so one game brain, two transports.

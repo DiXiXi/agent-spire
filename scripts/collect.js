@@ -655,6 +655,16 @@ async function main(argv) {
   }
   const suggestionCount = townhallDoc.suggestions.length;
   console.log(`Wrote ${TOWNHALL_FILE} (${suggestionCount} suggestion${suggestionCount === 1 ? '' : 's'}).`);
+  // Workshop library snapshot for the web page (plain copy of modules.json).
+  try {
+    const modulesSource = path.join(__dirname, '..', 'workshop', 'modules.json');
+    const modulesDoc = fs.readFileSync(modulesSource, 'utf8');
+    fs.mkdirSync(path.dirname(WORKSHOP_FILE), { recursive: true });
+    fs.writeFileSync(WORKSHOP_FILE, modulesDoc, 'utf8');
+    console.log(`Wrote ${WORKSHOP_FILE} (workshop library snapshot).`);
+  } catch (err) {
+    console.log(`collect: workshop library not snapshotted: ${err && err.message ? err.message : String(err)}`);
+  }
   return 0;
 }
 
