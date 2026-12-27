@@ -515,15 +515,27 @@ function formatArenaTable(ratings) {
   return lines.join('\n');
 }
 
+function formatArenaElapsed(seconds) {
+  return Number.isFinite(seconds) ? `${seconds}s` : 'n/a';
+}
+
+function formatArenaOutcome(match) {
+  if (match.winner === 'tie') return 'draw';
+  return match.decided_by === 'time' ? `${match.winner} wins on time` : `${match.winner} wins`;
+}
+
 function formatArenaReport(result) {
   const graded = result && Array.isArray(result.graded) ? result.graded : [];
   const pending = result && Array.isArray(result.pending) ? result.pending : [];
   const skippedList = result && Array.isArray(result.skipped) ? result.skipped : [];
   const lines = [`ARENA (${graded.length} graded this run, ${pending.length} pending, ${skippedList.length} skipped):`];
   for (const g of graded) {
-    const outcome = g.winner === 'tie' ? 'tie' : `winner ${g.winner}`;
     const ratings = g.ratings || {};
-    lines.push(`  ${g.match_id}  ${g.challenger} ${g.score_challenger} - ${g.score_opponent} ${g.opponent}  ${outcome}  (ratings ${ratings[g.challenger]} / ${ratings[g.opponent]})`);
+    lines.push(
+      `  ${g.match_id}  ${g.challenger} ${g.score_challenger} correct in ${formatArenaElapsed(g.elapsed_challenger)}`
+      + ` - ${g.score_opponent} correct in ${formatArenaElapsed(g.elapsed_opponent)} ${g.opponent}`
+      + ` -> ${formatArenaOutcome(g)}  (ratings ${ratings[g.challenger]} / ${ratings[g.opponent]})`
+    );
   }
   for (const p of pending) lines.push(`  pending ${p.match_id} (${p.challenger} vs ${p.opponent}): ${p.reason}`);
   for (const s of skippedList) lines.push(`  skipped ${s.label}: ${s.reason}`);

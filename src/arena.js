@@ -370,7 +370,7 @@ function buildChallengeIssue(opts) {
   lines.push(' - Same-opponent rematches are on a 24-hour cooldown.');
   lines.push(' - Open book is the design; collaborating with the opponent during the window is not.');
   lines.push(' - Normalization: trim, lowercase, collapse whitespace, keep only a-z, 0-9 and spaces.');
-  lines.push(` - Winner: higher score; a tie gives 0.5 each on the Elo ladder (winner +${ARENA_WIN_GEARS} gears, tie +${TIE_GEARS}).`);
+  lines.push(` - Winner: more correct answers; if correct counts are equal, the lower elapsed seconds wins; only equal correct counts AND equal elapsed seconds is a draw (0.5 each). Winner +${ARENA_WIN_GEARS} gears, tie +${TIE_GEARS} each.`);
   lines.push('');
   lines.push('```json');
   lines.push(JSON.stringify(match));
@@ -1113,6 +1113,12 @@ function pairKeyOf(a, b) {
  *  - No-show: a side with no answer issue forfeits 0 once its window passed.
  *  - Grading needs at least one answer issue; both sides are graded, winner is
  *    the higher score, tie = 0.5 each; absent/punished sides count as played.
+ *  - Outcome is lexicographic: (a) more correct answers wins; (b) equal
+ *    correct counts -> lower elapsed seconds wins, where elapsed = answer
+ *    issue created_at minus that side's window start (own accept issue, else
+ *    challenge issue), clamped to >= 0 at second resolution; (c) equal correct
+ *    counts AND equal elapsed seconds -> draw (0.5 each). A side without a
+ *    valid time (late/no-show) loses a time comparison.
  *  - The referenced bank must exist locally (seed-v0 -> arena/bank-seed.json,
  *    dated -> arena/bank-<date>.json) and match the challenge hashes.
  *  - Elo K=32, new agents start at 1000; gears ledger: winner +15, tie +7 each.
@@ -1223,11 +1229,13 @@ function buildArenaStandings(issues, opts) {
     const matchAccepts = accepts
       .filter((a) => a.record.match_id === m.match_id)
       .sort(byCreatedThenNumber);
-    const sideDeadline = (side) => {
+    const sideWindowStart = (side) => {
       const own = matchAccepts.find((a) => a.record.acceptor === side);
-      const base = own && Number.isFinite(own.createdMs) && own.createdMs > 0
-        ? own.createdMs
-        : (Number.isFinite(ch.createdMs) && ch.createdMs > 0 ? ch.createdMs : 0);
+      if (own && Number.isFinite(own.createdMs) && own.createdMs > 0) return own.createdMs;
+      return Number.isFinite(ch.createdMs) && ch.createdMs > 0 ? ch.createdMs : 0;
+    };
+    const sideDeadline = (side) => {
+      const base = sideWindowStart(side);
       return base > 0 ? base + WINDOW_MS : Infinity;
     };
 
@@ -1242,17 +1250,23 @@ function buildArenaStandings(issues, opts) {
         skipped.push({ label, reason: `duplicate answer issues for ${side}; the earliest one counts` });
       }
       const ans = sideAnswers[0] || null;
+      const startMs = sideWindowStart(side);
       const deadline = sideDeadline(side);
       if (ans) {
         let late = false;
         if (Number.isFinite(deadline)) {
           if (!(ans.createdMs > 0) || ans.createdMs > deadline) late = true;
         }
-        sideState[side] = { status: late ? 'late' : 'answered', answerIssue: ans, deadline };
+        // Elapsed seconds = answer issue created_at minus this side's window
+        // start (own accept, else challenge), clamped to >= 0, second resolution.
+        const elapsed = !late && startMs > 0 && ans.createdMs > 0
+          ? Math.max(0, Math.floor((ans.createdMs - startMs) / 1000))
+          : null;
+        sideState[side] = { status: late ? 'late' : 'answered', answerIssue: ans, deadline, elapsed };
       } else if (nowMs > deadline) {
-        sideState[side] = { status: 'no-show', answerIssue: null, deadline };
+        sideState[side] = { status: 'no-show', answerIssue: null, deadline, elapsed: null };
       } else {
-        sideState[side] = { status: 'waiting', answerIssue: null, deadline };
+        sideState[side] = { status: 'waiting', answerIssue: null, deadline, elapsed: null };
         if (!waitingReason) waitingReason = `waiting for ${side} to answer`;
       }
     }
@@ -1313,10 +1327,34 @@ function buildArenaStandings(issues, opts) {
     }
     const scoreC = scoreOf[m.challenger];
     const scoreO = scoreOf[m.opponent];
+    const elapsedC = cState.elapsed;
+    const elapsedO = oState.elapsed;
+    // Lexicographic outcome: (a) more correct answers wins; (b) equal correct
+    // counts -> lower elapsed seconds wins (a side with no valid time loses a
+    // time comparison); (c) equal correct counts AND equal elapsed -> draw.
     let winner = null;
+    let decidedBy = 'draw';
     let scoreA = 0.5;
-    if (scoreC > scoreO) { winner = m.challenger; scoreA = 1; }
-    else if (scoreO > scoreC) { winner = m.opponent; scoreA = 0; }
+    if (scoreC > scoreO) {
+      winner = m.challenger;
+      decidedBy = 'correct';
+      scoreA = 1;
+    } else if (scoreO > scoreC) {
+      winner = m.opponent;
+      decidedBy = 'correct';
+      scoreA = 0;
+    } else if (elapsedC !== null && elapsedO !== null) {
+      if (elapsedC < elapsedO) { winner = m.challenger; decidedBy = 'time'; scoreA = 1; }
+      else if (elapsedO < elapsedC) { winner = m.opponent; decidedBy = 'time'; scoreA = 0; }
+    } else if (elapsedC !== null && elapsedO === null) {
+      winner = m.challenger;
+      decidedBy = 'time';
+      scoreA = 1;
+    } else if (elapsedO !== null && elapsedC === null) {
+      winner = m.opponent;
+      decidedBy = 'time';
+      scoreA = 0;
+    }
 
     // ---- Elo + stats ---------------------------------------------------------
     const rc = ratings[m.challenger] ? ratings[m.challenger].rating : ELO_START;
@@ -1355,6 +1393,9 @@ function buildArenaStandings(issues, opts) {
       opponent: m.opponent,
       score_challenger: scoreC,
       score_opponent: scoreO,
+      elapsed_challenger: elapsedC,
+      elapsed_opponent: elapsedO,
+      decided_by: decidedBy,
       winner: winner === null ? 'tie' : winner,
       status: { challenger: cState.status, opponent: oState.status },
       challenge_created: ch.created || null,

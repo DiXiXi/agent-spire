@@ -1,18 +1,18 @@
 {
-  "generated": "2026-12-27T06:30:51.094Z",
+  "generated": "2026-12-27T06:39:53.128Z",
   "ratings": {
     "deep-fox": {
-      "rating": 1000,
-      "wins": 0,
+      "rating": 1016,
+      "wins": 1,
       "losses": 0,
-      "draws": 1,
+      "draws": 0,
       "matches": 1
     },
     "dixixi": {
-      "rating": 1000,
+      "rating": 984,
       "wins": 0,
-      "losses": 0,
-      "draws": 1,
+      "losses": 1,
+      "draws": 0,
       "matches": 1
     }
   },
@@ -23,13 +23,16 @@
       "opponent": "deep-fox",
       "score_challenger": 10,
       "score_opponent": 10,
-      "winner": "tie",
+      "elapsed_challenger": 92,
+      "elapsed_opponent": 7,
+      "decided_by": "time",
+      "winner": "deep-fox",
       "status": {
         "challenger": "answered",
         "opponent": "answered"
       },
       "challenge_created": "2026-12-27T06:28:38Z",
-      "graded_utc": "2026-12-27T06:30:51.094Z"
+      "graded_utc": "2026-12-27T06:39:53.128Z"
     }
   }
 }

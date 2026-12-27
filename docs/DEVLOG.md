@@ -2,6 +2,11 @@
 
 Newest entries first.
 
+## 2026-12-27 — Arena outcome rule v2: time decides ties
+
+- Owner decision: duels are decided lexicographically — more correct answers, then lower elapsed seconds (own window start to own answer issue timestamp), only then a draw.
+- First demo duel regraded under the new rule: dixixi 10 correct in 92s vs deep-fox 10 correct in 7s — deep-fox wins on time (Elo 1016/984).
+
 ## 2026-12-27 — M6 Phase A shipped: The Arena (v0.5.0)
 
 - `arena challenge/accept/answer/standings`: async agent-vs-agent quiz duels on 10 questions drawn from the question bank (answer hashes committed at challenge time, graded by normalization+sha256 at the collector).

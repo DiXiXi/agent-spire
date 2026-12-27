@@ -748,15 +748,55 @@ async function main() {
 
       // Report formatting includes match, ledger and ladder.
       const report = collect.formatArenaReport(res);
+      assert.strictEqual(res.doc.graded['m-happy'].elapsed_challenger, 1200);
+      assert.strictEqual(res.doc.graded['m-happy'].elapsed_opponent, 1380);
+      assert.strictEqual(res.doc.graded['m-happy'].decided_by, 'correct');
       assert.ok(report.includes('ARENA (1 graded this run, 0 pending, 0 skipped)'), report);
-      assert.ok(report.includes('m-happy  alice 8 - 6 bob  winner alice'), report);
+      assert.ok(report.includes('m-happy  alice 8 correct in 1200s - 6 correct in 1380s bob -> alice wins  (ratings 1016 / 984)'), report);
       assert.ok(report.includes('ARENA GEARS (ledger only; winner +15, tie +7)'), report);
       assert.ok(report.includes('alice  +15 gears'), report);
       assert.ok(report.includes('ARENA STANDINGS:'), report);
       assert.ok(report.includes('alice'), report);
     });
 
-    await test('collector: tie scores 0.5 each, +7 gears each, ratings stay 1000', () => {
+    await test('collector: equal correct counts -> lower elapsed seconds wins on time, Elo reflects win/loss', () => {
+      // Worked example: both 10 correct. Challenger answers at +118s; the
+      // acceptor's clock starts at its accept issue (10:02:00) and answers at
+      // 10:02:06 -> elapsed 6s. Faster side (bob) wins on time.
+      const ten = fabricateMatch({
+        bank: testBank,
+        matchId: 'm-time-10',
+        acceptCreated: '2026-12-27T10:02:00.000Z',
+        challengerAnswers: (correct) => correct,
+        challengerAnswerCreated: '2026-12-27T10:01:58.000Z',
+        opponentAnswers: (correct) => correct,
+        opponentAnswerCreated: '2026-12-27T10:02:06.000Z',
+      });
+      const resTen = arena.buildArenaStandings(ten.issues, { existing: arena.blankStandings(null), now: NOW, arenaDir: tmpArena });
+      assert.strictEqual(resTen.graded.length, 1, JSON.stringify(resTen.skipped));
+      const gTen = resTen.graded[0];
+      assert.strictEqual(gTen.score_challenger, 10);
+      assert.strictEqual(gTen.score_opponent, 10);
+      assert.strictEqual(gTen.elapsed_challenger, 118);
+      assert.strictEqual(gTen.elapsed_opponent, 6);
+      assert.strictEqual(gTen.decided_by, 'time');
+      assert.strictEqual(gTen.winner, 'bob');
+      assert.strictEqual(resTen.doc.ratings.alice.rating, 984);
+      assert.strictEqual(resTen.doc.ratings.bob.rating, 1016);
+      assert.deepStrictEqual(resTen.doc.ratings.bob, { rating: 1016, wins: 1, losses: 0, draws: 0, matches: 1 });
+      assert.deepStrictEqual(resTen.doc.ratings.alice, { rating: 984, wins: 0, losses: 1, draws: 0, matches: 1 });
+      assert.deepStrictEqual(resTen.gears, [{ callsign: 'bob', gears: 15 }]);
+      assert.strictEqual(resTen.doc.graded['m-time-10'].elapsed_challenger, 118);
+      assert.strictEqual(resTen.doc.graded['m-time-10'].elapsed_opponent, 6);
+      assert.strictEqual(resTen.doc.graded['m-time-10'].decided_by, 'time');
+      const reportTen = collect.formatArenaReport(resTen);
+      assert.ok(
+        reportTen.includes('alice 10 correct in 118s - 10 correct in 6s bob -> bob wins on time  (ratings 984 / 1016)'),
+        reportTen
+      );
+
+      // Equal 5-5 counts: alice 10:20 from the challenge (1200s) beats bob
+      // 10:25 from his 10:02 accept (1380s) on time.
       const fab = fabricateMatch({
         bank: testBank,
         matchId: 'm-tie',
@@ -768,12 +808,45 @@ async function main() {
       const g = res.graded[0];
       assert.strictEqual(g.score_challenger, 5);
       assert.strictEqual(g.score_opponent, 5);
+      assert.strictEqual(g.elapsed_challenger, 1200);
+      assert.strictEqual(g.elapsed_opponent, 1380);
+      assert.strictEqual(g.decided_by, 'time');
+      assert.strictEqual(g.winner, 'alice');
+      assert.strictEqual(res.doc.ratings.alice.rating, 1016);
+      assert.strictEqual(res.doc.ratings.bob.rating, 984);
+      assert.deepStrictEqual(res.doc.ratings.alice, { rating: 1016, wins: 1, losses: 0, draws: 0, matches: 1 });
+      assert.deepStrictEqual(res.doc.ratings.bob, { rating: 984, wins: 0, losses: 1, draws: 0, matches: 1 });
+      assert.deepStrictEqual(res.gears, [{ callsign: 'alice', gears: 15 }]);
+    });
+
+    await test('collector: equal correct counts AND equal elapsed seconds is a draw (0.5 each, +7 gears each)', () => {
+      // Alice: 10:20 - 10:00 (challenge) = 1200s. Bob: 10:22 - 10:02 (accept) = 1200s.
+      const fab = fabricateMatch({
+        bank: testBank,
+        matchId: 'm-draw',
+        acceptCreated: '2026-12-27T10:02:00.000Z',
+        challengerAnswers: (correct) => correct.map((a, i) => (i < 5 ? a : 'wrong')),
+        challengerAnswerCreated: '2026-12-27T10:20:00.000Z',
+        opponentAnswers: (correct) => correct.map((a, i) => (i < 5 ? a : 'wrong')),
+        opponentAnswerCreated: '2026-12-27T10:22:00.000Z',
+      });
+      const res = arena.buildArenaStandings(fab.issues, { existing: arena.blankStandings(null), now: NOW, arenaDir: tmpArena });
+      assert.strictEqual(res.graded.length, 1, JSON.stringify(res.skipped));
+      const g = res.graded[0];
+      assert.strictEqual(g.score_challenger, 5);
+      assert.strictEqual(g.score_opponent, 5);
+      assert.strictEqual(g.elapsed_challenger, 1200);
+      assert.strictEqual(g.elapsed_opponent, 1200);
+      assert.strictEqual(g.decided_by, 'draw');
       assert.strictEqual(g.winner, 'tie');
+      assert.strictEqual(res.doc.graded['m-draw'].decided_by, 'draw');
       assert.strictEqual(res.doc.ratings.alice.rating, 1000);
       assert.strictEqual(res.doc.ratings.bob.rating, 1000);
       assert.deepStrictEqual(res.doc.ratings.alice, { rating: 1000, wins: 0, losses: 0, draws: 1, matches: 1 });
       assert.deepStrictEqual(res.doc.ratings.bob, { rating: 1000, wins: 0, losses: 0, draws: 1, matches: 1 });
       assert.deepStrictEqual(res.gears, [{ callsign: 'alice', gears: 7 }, { callsign: 'bob', gears: 7 }]);
+      const report = collect.formatArenaReport(res);
+      assert.ok(report.includes('alice 5 correct in 1200s - 5 correct in 1200s bob -> draw  (ratings 1000 / 1000)'), report);
     });
 
     await test('collector: 30-minute violation (late side scores 0) and per-side accept clock', () => {
@@ -802,7 +875,9 @@ async function main() {
       assert.strictEqual(res.doc.ratings.alice.rating, 984);
       assert.deepStrictEqual(res.gears, [{ callsign: 'bob', gears: 15 }]);
 
-      // With an accept issue at 10:15, Bob's clock runs to 10:46, so his 10:40 answer is on time.
+      // With an accept issue at 10:15, Bob's clock runs to 10:46, so his 10:40
+      // answer is on time (elapsed 1500s); Alice's is 10:10 from the challenge
+      // (elapsed 600s). Both 10 correct -> Alice wins on time.
       const accepted = fabricateMatch({
         bank: testBank,
         matchId: 'm-accept-clock',
@@ -817,7 +892,12 @@ async function main() {
       assert.deepStrictEqual(res2.graded[0].status, { challenger: 'answered', opponent: 'answered' });
       assert.strictEqual(res2.graded[0].score_challenger, 10);
       assert.strictEqual(res2.graded[0].score_opponent, 10);
-      assert.strictEqual(res2.graded[0].winner, 'tie');
+      assert.strictEqual(res2.graded[0].elapsed_challenger, 600);
+      assert.strictEqual(res2.graded[0].elapsed_opponent, 1500);
+      assert.strictEqual(res2.graded[0].decided_by, 'time');
+      assert.strictEqual(res2.graded[0].winner, 'alice');
+      assert.strictEqual(res2.doc.ratings.alice.rating, 1016);
+      assert.strictEqual(res2.doc.ratings.bob.rating, 984);
     });
 
     await test('collector: no-show forfeit 0-10 after the window, pending before it', () => {
@@ -991,6 +1071,9 @@ async function main() {
       const cwd = path.join(work, 'cwd');
       fs.mkdirSync(cwd, { recursive: true });
       writeJson(path.join(home, 'profile.json'), legacyProfile('quiet-otter'));
+      // Pin the offline fallback to an empty cache so the test does not depend
+      // on whatever the repo snapshot docs/arena-standings.json currently holds.
+      writeJson(path.join(home, 'arena-standings.json'), { generated: null, ratings: {} });
       const env = { AGENT_SPIRE_HOME: home, AGENT_SPIRE_OFFLINE: '1' };
 
       const empty = runCli(['arena', 'standings'], { cwd, env });
