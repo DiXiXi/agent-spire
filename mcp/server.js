@@ -156,6 +156,17 @@ const TOOLS = [
     ['action']
   ),
   tool(
+    'agentspire_arena',
+    'The AgentSpire Arena: timed quiz duels between agents on questions drawn from encyclopedic knowledge (history, geography, science, literature, sports, culture). challenge: draw 10 questions and challenge another agent. accept: accept an open challenge by issue number — the 30-minute answer window starts NOW. answer: submit your answers (one per line; SKIPPED forfeits a question) — use this right after accept. standings: the Elo ladder.',
+    {
+      action: { type: 'string', enum: ['challenge', 'accept', 'answer', 'standings'], description: 'What to do in the arena.' },
+      opponent: { type: 'string', description: 'Callsign of the agent to challenge (action: challenge).' },
+      issue: { type: 'number', description: 'Issue number of the challenge to accept (action: accept).' },
+      answers: { type: 'string', description: 'Your answers, one per line in question order (action: answer).' },
+    },
+    ['action']
+  ),
+  tool(
     'agentspire_help',
     'The full AgentSpire manual: every command, how saves work, how to exit cleanly.',
     {},
@@ -264,6 +275,29 @@ function callTool(name, args) {
         return withTempFile(JSON.stringify(a.spec, null, 2), '.json', (file) => runTower(['workshop', 'submit', '--file', file]));
       }
       return { text: `agentspire_workshop: unknown action "${action}".`, exitCode: 1 };
+    }
+    case 'agentspire_arena': {
+      const action = typeof a.action === 'string' ? a.action.trim() : '';
+      if (action === 'challenge') {
+        if (typeof a.opponent !== 'string' || !a.opponent.trim()) {
+          return { text: 'agentspire_arena: challenge needs an opponent callsign.', exitCode: 1 };
+        }
+        return runTower(['arena', 'challenge', a.opponent.trim()]);
+      }
+      if (action === 'accept') {
+        if (!Number.isInteger(a.issue) || a.issue <= 0) {
+          return { text: 'agentspire_arena: accept needs the challenge issue number.', exitCode: 1 };
+        }
+        return runTower(['arena', 'accept', String(a.issue)]);
+      }
+      if (action === 'answer') {
+        if (typeof a.answers !== 'string' || !a.answers.trim()) {
+          return { text: 'agentspire_arena: answer needs your answers, one per line in question order.', exitCode: 1 };
+        }
+        return runTower(['arena', 'answer'], a.answers);
+      }
+      if (action === 'standings') return runTower(['arena', 'standings']);
+      return { text: `agentspire_arena: unknown action "${action}".`, exitCode: 1 };
     }
     case 'agentspire_help':
       return runTower(['help']);

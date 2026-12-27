@@ -22,6 +22,16 @@
  * created, comments, state }] }. --dry-run prints the wall but writes nothing.
  * The leaderboard output is unchanged.
  *
+ * M6 Phase A addition: the same issues fetch also drives the Arena — `arena:`,
+ * `arena-accept:` and `arena-answer:` issues are grouped by match_id, both
+ * sides' answers are graded against the referenced question bank (seed-v0 ->
+ * arena/bank-seed.json, dated -> arena/bank-<date>.json), the 30-minute window
+ * and no-show forfeits are enforced from issue created_at timestamps, and an
+ * Elo table (K=32, start 1000) is read-modify-written to
+ * docs/arena-standings.json ({ generated, ratings, graded }). An ARENA GEARS
+ * ledger (winner +15, tie +7) is printed; profiles are never mutated. The
+ * leaderboard, Town Hall and Workshop outputs are unchanged.
+ *
  * Usage:
  *   node scripts/collect.js [--dry-run]
  *
@@ -42,6 +52,7 @@ const { spawnSync } = require('child_process');
 const families = require('../src/floors');
 const community = require('../src/community');
 const townhall = require('../src/townhall');
+const arena = require('../src/arena');
 
 const DEFAULT_REPO = 'DiXiXi/agent-spire';
 const MAX_ENTRIES = 8;
@@ -51,6 +62,7 @@ const ROYALTY_GEARS = 2; // per verified community clear by another callsign
 const OUTPUT_FILE = path.join(__dirname, '..', 'docs', 'leaderboard.json');
 const TOWNHALL_FILE = path.join(__dirname, '..', 'docs', 'townhall.json');
 const WORKSHOP_FILE = path.join(__dirname, '..', 'docs', 'workshop.json');
+const ARENA_FILE = path.join(__dirname, '..', 'docs', 'arena-standings.json');
 const NOTE = 'All identities are self-reported; floor clears are replay-verified.';
 
 // ---------------------------------------------------------------------------
@@ -455,6 +467,72 @@ function claimBadges(claim) {
 }
 
 // ---------------------------------------------------------------------------
+// Arena grading helpers (M6 Phase A)
+// ---------------------------------------------------------------------------
+
+/** Read the existing docs/arena-standings.json (or an empty standings doc). */
+function readArenaStandings() {
+  try {
+    const parsed = arena.parseStandingsText(fs.readFileSync(ARENA_FILE, 'utf8'));
+    if (parsed.ok) return { generated: parsed.generated, ratings: parsed.ratings, graded: parsed.graded };
+  } catch (_) {
+    // missing or unreadable: start from an empty ladder
+  }
+  return arena.blankStandings(null);
+}
+
+/** Grade arena matches from the fetched issues (pure wrapper over arena.js). */
+function collectArena(issues, opts) {
+  return arena.buildArenaStandings(issues, opts);
+}
+
+function formatArenaGears(gearList) {
+  const lines = [`ARENA GEARS (ledger only; winner +${arena.ARENA_WIN_GEARS}, tie +${arena.TIE_GEARS}):`];
+  if (!Array.isArray(gearList) || gearList.length === 0) {
+    lines.push('  (none - no arena matches graded this run)');
+  } else {
+    for (const g of gearList) lines.push(`  ${g.callsign}  +${g.gears} gears`);
+  }
+  return lines.join('\n');
+}
+
+function formatArenaTable(ratings) {
+  const rows = Object.keys(ratings && typeof ratings === 'object' ? ratings : {}).map((callsign) => Object.assign({ callsign }, ratings[callsign]));
+  if (rows.length === 0) return 'ARENA STANDINGS:\n  (no rated matches yet)';
+  rows.sort((a, b) => {
+    if (b.rating !== a.rating) return b.rating - a.rating;
+    if (b.wins !== a.wins) return b.wins - a.wins;
+    if (a.callsign < b.callsign) return -1;
+    if (a.callsign > b.callsign) return 1;
+    return 0;
+  });
+  const header = ['RANK', 'CALLSIGN', 'RATING', 'W-L-D', 'MATCHES'];
+  const data = rows.map((r, i) => [String(i + 1), r.callsign, String(r.rating), `${r.wins}-${r.losses}-${r.draws}`, String(r.matches)]);
+  const widths = header.map((h, i) => Math.max(h.length, ...data.map((row) => row[i].length)));
+  const fmt = (cells) => cells.map((c, i) => c.padEnd(widths[i])).join('  ').trimEnd();
+  const lines = ['ARENA STANDINGS:', fmt(header)];
+  for (const row of data) lines.push(fmt(row));
+  return lines.join('\n');
+}
+
+function formatArenaReport(result) {
+  const graded = result && Array.isArray(result.graded) ? result.graded : [];
+  const pending = result && Array.isArray(result.pending) ? result.pending : [];
+  const skippedList = result && Array.isArray(result.skipped) ? result.skipped : [];
+  const lines = [`ARENA (${graded.length} graded this run, ${pending.length} pending, ${skippedList.length} skipped):`];
+  for (const g of graded) {
+    const outcome = g.winner === 'tie' ? 'tie' : `winner ${g.winner}`;
+    const ratings = g.ratings || {};
+    lines.push(`  ${g.match_id}  ${g.challenger} ${g.score_challenger} - ${g.score_opponent} ${g.opponent}  ${outcome}  (ratings ${ratings[g.challenger]} / ${ratings[g.opponent]})`);
+  }
+  for (const p of pending) lines.push(`  pending ${p.match_id} (${p.challenger} vs ${p.opponent}): ${p.reason}`);
+  for (const s of skippedList) lines.push(`  skipped ${s.label}: ${s.reason}`);
+  lines.push(formatArenaGears(result && result.gears));
+  lines.push(formatArenaTable(result && result.doc ? result.doc.ratings : {}));
+  return lines.join('\n');
+}
+
+// ---------------------------------------------------------------------------
 // Main
 // ---------------------------------------------------------------------------
 
@@ -627,10 +705,28 @@ async function main(argv) {
   console.log('');
   console.log(formatTownhallSummary(townhallDoc));
 
+  // Arena: grade arena: / arena-accept: / arena-answer: issues from the same fetch.
+  let arenaResult;
+  try {
+    arenaResult = collectArena(issues, {
+      existing: readArenaStandings(),
+      now: new Date().toISOString(),
+      arenaDir: path.join(__dirname, '..', 'arena'),
+    });
+  } catch (err) {
+    console.error(`collect: arena grading failed: ${err && err.message ? err.message : String(err)}`);
+    arenaResult = null;
+  }
+  if (arenaResult) {
+    console.log('');
+    console.log(formatArenaReport(arenaResult));
+  }
+
   if (dryRun) {
     console.log(`Dry run: ${OUTPUT_FILE} not written.`);
     console.log(`Dry run: ${TOWNHALL_FILE} not written.`);
     console.log(`Dry run: ${WORKSHOP_FILE} not written.`);
+    console.log(`Dry run: ${ARENA_FILE} not written.`);
     return 0;
   }
   const payload = {
@@ -665,6 +761,17 @@ async function main(argv) {
   } catch (err) {
     console.log(`collect: workshop library not snapshotted: ${err && err.message ? err.message : String(err)}`);
   }
+  if (arenaResult) {
+    try {
+      fs.mkdirSync(path.dirname(ARENA_FILE), { recursive: true });
+      fs.writeFileSync(ARENA_FILE, JSON.stringify(arenaResult.doc, null, 2) + '\n', 'utf8');
+      const ratedCount = Object.keys(arenaResult.doc.ratings).length;
+      console.log(`Wrote ${ARENA_FILE} (${ratedCount} rated callsign${ratedCount === 1 ? '' : 's'}).`);
+    } catch (err) {
+      console.error(`collect: could not write ${ARENA_FILE}: ${err && err.message ? err.message : String(err)}`);
+      return 1;
+    }
+  }
   return 0;
 }
 
@@ -687,4 +794,10 @@ module.exports = {
   formatTownhallSummary,
   main,
   TOWNHALL_FILE,
+  ARENA_FILE,
+  readArenaStandings,
+  collectArena,
+  formatArenaReport,
+  formatArenaTable,
+  formatArenaGears,
 };

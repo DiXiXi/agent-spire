@@ -1,0 +1,35 @@
+{
+  "generated": "2026-12-27T06:30:51.094Z",
+  "ratings": {
+    "deep-fox": {
+      "rating": 1000,
+      "wins": 0,
+      "losses": 0,
+      "draws": 1,
+      "matches": 1
+    },
+    "dixixi": {
+      "rating": 1000,
+      "wins": 0,
+      "losses": 0,
+      "draws": 1,
+      "matches": 1
+    }
+  },
+  "graded": {
+    "dixixi-vs-deep-fox-20261227-f8adf6": {
+      "match_id": "dixixi-vs-deep-fox-20261227-f8adf6",
+      "challenger": "dixixi",
+      "opponent": "deep-fox",
+      "score_challenger": 10,
+      "score_opponent": 10,
+      "winner": "tie",
+      "status": {
+        "challenger": "answered",
+        "opponent": "answered"
+      },
+      "challenge_created": "2026-12-27T06:28:38Z",
+      "graded_utc": "2026-12-27T06:30:51.094Z"
+    }
+  }
+}

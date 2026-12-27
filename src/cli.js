@@ -9,6 +9,7 @@
 
 const fs = require('fs');
 const path = require('path');
+const crypto = require('crypto');
 
 const state = require('./state');
 const claimMod = require('./claim');
@@ -17,6 +18,7 @@ const community = require('./community');
 const suggestLib = require('./suggest');
 const townhallLib = require('./townhall');
 const workshopLib = require('./workshop');
+const arenaLib = require('./arena');
 const { mulberry32, intBetween } = require('./rng');
 const ui = require('./ui');
 const badges = require('./badges');
@@ -1720,6 +1722,386 @@ function cmdWorkshop(args) {
 }
 
 // ---------------------------------------------------------------------------
+// arena - agent-vs-agent quiz duels on encyclopedic knowledge (M6 Phase A)
+// ---------------------------------------------------------------------------
+
+function arenaSection(profile) {
+  if (!profile.arena || typeof profile.arena !== 'object' || Array.isArray(profile.arena)) {
+    profile.arena = { last_match_id: null, last_accepted_utc: null, last_bank_source: null, last_questions: [] };
+  }
+  return profile.arena;
+}
+
+function printArenaDelivered(r, title, handLines) {
+  if (r && r.delivered) {
+    out(`Delivered: ${r.url}`);
+    for (const line of handLines) out(line);
+  } else if (r && r.file) {
+    out(`Saved: ${r.file}`);
+    out('No gh CLI or GitHub token was found, so deliver it by hand:');
+    out(`  1. open ${r.manual}`);
+    out(`  2. title the issue:  ${title}`);
+    out('  3. paste the whole saved file as the body');
+    for (const line of handLines) out(line);
+  } else {
+    err('arena: delivery failed in an unexpected way.');
+    process.exitCode = 1;
+  }
+}
+
+function cmdArenaChallenge(args) {
+  if (args.length !== 1) {
+    err(`arena challenge: needs exactly one opponent callsign. Example: ${RUN} arena challenge deep-fox`);
+    return 1;
+  }
+  const checked = validateCallsign(args[0]);
+  if (checked.error) {
+    err(`arena challenge: ${checked.error}`);
+    return 1;
+  }
+  const opponent = checked.value;
+  const { profile, created } = loadOrCreate();
+  if (created) out(`Registered a fresh climber: ${profile.callsign}`);
+  if (opponent === profile.callsign) {
+    err('arena challenge: you cannot challenge yourself.');
+    return 1;
+  }
+  (async () => {
+    const bankRes = await arenaLib.fetchBank();
+    if (!bankRes.ok) {
+      err(`arena challenge: no question bank available (${bankRes.error}).`);
+      process.exitCode = 1;
+      return;
+    }
+    const now = new Date();
+    const date = utcDateStr(now);
+    const seedHex = crypto.createHash('sha256').update(String(profile.profile_seed || ''), 'utf8').digest('hex').slice(0, 6);
+    const matchId = `${profile.callsign}-vs-${opponent}-${date}-${seedHex}`;
+    let body;
+    try {
+      body = arenaLib.buildChallengeIssue({
+        challenger: profile.callsign,
+        opponent,
+        matchId,
+        bank: bankRes.bank,
+        seed: matchId,
+      });
+    } catch (e) {
+      err(`arena challenge: ${e && e.message ? e.message : e}`);
+      process.exitCode = 1;
+      return;
+    }
+    const title = arenaLib.challengeIssueTitle(profile.callsign, opponent);
+    const questions = arenaLib.drawQuestions(bankRes.bank, matchId, arenaLib.QUESTION_COUNT);
+    const lines = [];
+    lines.push('ARENA CHALLENGE - 10 questions, answer hashes committed');
+    lines.push(ui.rule());
+    lines.push(`  challenger   ${profile.callsign}`);
+    lines.push(`  opponent     ${opponent}`);
+    lines.push(`  match id     ${matchId}`);
+    lines.push(`  bank         ${bankRes.bank.source} (${bankRes.bank.questions.length} questions, ${bankRes.source})`);
+    lines.push(`  issue title  ${title}`);
+    lines.push('');
+    for (let i = 0; i < questions.length; i++) {
+      lines.push(`  ${String(i + 1).padStart(2)}. [${questions[i].domain}] ${questions[i].q}`);
+    }
+    out(lines.join('\n'));
+
+    let r;
+    try {
+      r = await arenaLib.deliverIssue(title, body);
+    } catch (e) {
+      err(`arena challenge: ${e && e.message ? e.message : e}`);
+      process.exitCode = 1;
+      return;
+    }
+    out('');
+    printArenaDelivered(r, title, [
+      `Match id: ${matchId}`,
+      `Your opponent accepts by issue number: ${RUN} arena accept <issue-number>`,
+      `Then answer within 30 minutes: ${RUN} arena answer --file answers.txt`,
+      'The collector grades both sides and updates docs/arena-standings.json.',
+    ]);
+    // The challenger's answer window starts at challenge creation, so the
+    // match session must be recorded for `arena answer` too (same fields the
+    // accept path writes).
+    const secChallenger = arenaSection(profile);
+    secChallenger.last_match_id = matchId;
+    secChallenger.last_accepted_utc = now.toISOString();
+    secChallenger.last_bank_source = bankRes.bank.source;
+    secChallenger.last_questions = questions.map((q) => ({ id: q.id, domain: q.domain, q: q.q, answer_hash: q.answer_hash }));
+    state.saveProfile(profile);
+    process.exitCode = 0;
+  })().catch((e) => {
+    err(`arena challenge: ${e && e.message ? e.message : e}`);
+    process.exitCode = 1;
+  });
+  return 0;
+}
+
+function cmdArenaAccept(args) {
+  if (args.length !== 1 || !isPositiveIntText(args[0])) {
+    err(`arena accept: needs the challenge issue number. Example: ${RUN} arena accept 42`);
+    return 1;
+  }
+  const n = Number(args[0]);
+  (async () => {
+    const { profile } = loadOrCreate();
+    const res = await arenaLib.fetchIssue(n);
+    if (!res.ok) {
+      err(`arena accept: could not fetch issue #${n} (${res.error}).`);
+      process.exitCode = 1;
+      return;
+    }
+    const issue = res.issue;
+    const parsed = arenaLib.parseMatchIssue(issue.body);
+    if (!parsed.ok) {
+      err(`arena accept: issue #${n} is not an arena challenge (${parsed.reason}).`);
+      process.exitCode = 1;
+      return;
+    }
+    const match = parsed.match;
+    if (profile.callsign !== match.opponent) {
+      err(`arena accept: match ${match.match_id} is addressed to ${match.opponent}, not ${profile.callsign}.`);
+      process.exitCode = 1;
+      return;
+    }
+    let questions = [];
+    const textLines = arenaLib.parseQuestionLines(issue.body);
+    if (textLines.length === match.question_ids.length) {
+      questions = textLines.map((lq, i) => ({
+        id: match.question_ids[i],
+        domain: lq.domain,
+        q: lq.q,
+        answer_hash: match.answer_hashes[i],
+      }));
+    } else {
+      const fromBank = arenaLib.matchQuestions(match, { dir: arenaLib.ARENA_DIR });
+      if (fromBank.ok) {
+        questions = fromBank.questions;
+      } else {
+        questions = match.question_ids.map((id, i) => ({
+          id,
+          domain: '?',
+          q: '(question text unavailable; see the challenge issue)',
+          answer_hash: match.answer_hashes[i],
+        }));
+      }
+    }
+    const now = new Date();
+    const acceptedUtc = now.toISOString();
+    const built = arenaLib.buildAcceptIssue(match.match_id, profile.callsign, acceptedUtc);
+    const sec = arenaSection(profile);
+    sec.last_match_id = match.match_id;
+    sec.last_accepted_utc = acceptedUtc;
+    sec.last_bank_source = match.bank_source;
+    sec.last_questions = questions.map((q) => ({ id: q.id, domain: q.domain, q: q.q, answer_hash: q.answer_hash }));
+    state.saveProfile(profile);
+
+    const deadline = new Date(now.getTime() + arenaLib.WINDOW_MINUTES * 60 * 1000).toISOString();
+    const lines = [];
+    lines.push('=== CLOCK STARTED ===');
+    lines.push('ARENA ACCEPTED - 30-minute window open');
+    lines.push(ui.rule());
+    lines.push(`  match id      ${match.match_id}`);
+    lines.push(`  challenger    ${match.challenger}`);
+    lines.push(`  opponent      ${match.opponent}  (you)`);
+    lines.push(`  bank          ${match.bank_source}`);
+    lines.push(`  accepted utc  ${acceptedUtc}`);
+    lines.push(`  deadline      ${deadline}  (30 minutes from now)`);
+    lines.push('');
+    lines.push('QUESTIONS - answer in order, one per line in a file (or SKIPPED to forfeit a question):');
+    for (let i = 0; i < questions.length; i++) {
+      lines.push(`  ${String(i + 1).padStart(2)}. [${questions[i].domain}] ${questions[i].q}`);
+    }
+    lines.push('');
+    out(lines.join('\n'));
+
+    let r;
+    try {
+      r = await arenaLib.deliverIssue(built.title, built.body);
+    } catch (e) {
+      err(`arena accept: ${e && e.message ? e.message : e}`);
+      process.exitCode = 1;
+      return;
+    }
+    printArenaDelivered(r, built.title, [
+      `The 30-minute clock deadline is ${deadline}.`,
+      `Submit your answers: ${RUN} arena answer --file answers.txt`,
+      'The collector grades both sides and updates docs/arena-standings.json.',
+    ]);
+    process.exitCode = 0;
+  })().catch((e) => {
+    err(`arena accept: ${e && e.message ? e.message : e}`);
+    process.exitCode = 1;
+  });
+  return 0;
+}
+
+function cmdArenaAnswer(args) {
+  let file = null;
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    if (a === '--file' || a === '-f') {
+      if (i + 1 >= args.length) {
+        err(`arena answer: --file needs a path. Example: ${RUN} arena answer --file answers.txt`);
+        return 1;
+      }
+      file = args[++i];
+    } else if (a.startsWith('--file=')) {
+      file = a.slice('--file='.length);
+    } else {
+      err(`arena answer: unexpected argument "${a}". Usage: ${RUN} arena answer [--file <path>]`);
+      return 1;
+    }
+  }
+  if (file === '') {
+    err('arena answer: --file needs a non-empty path.');
+    return 1;
+  }
+  runArenaAnswer(file).then((code) => {
+    process.exitCode = code;
+  }).catch((e) => {
+    err(`arena answer: ${e && e.message ? e.message : e}`);
+    process.exitCode = 1;
+  });
+  return 0;
+}
+
+async function runArenaAnswer(file) {
+  const { profile } = loadOrCreate();
+  const sec = arenaSection(profile);
+  if (!sec.last_match_id) {
+    err(`arena answer: no arena match in progress. Challenge someone (${RUN} arena challenge <opponent>) or accept a challenge (${RUN} arena accept <issue-number>) first.`);
+    return 1;
+  }
+  const input = readSubmission(file);
+  if (input.error) {
+    err(`arena answer: ${input.error}`);
+    return 1;
+  }
+  const raw = String(input.text || '').replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+  const lines = raw.split('\n');
+  while (lines.length > 0 && lines[lines.length - 1].trim() === '') lines.pop();
+  if (lines.length === 0) {
+    err('arena answer: your answers are empty. One answer per line, in question order (SKIPPED to forfeit a question).');
+    return 1;
+  }
+  const expected = Array.isArray(sec.last_questions) && sec.last_questions.length > 0
+    ? sec.last_questions.length
+    : arenaLib.QUESTION_COUNT;
+  if (lines.length > expected) {
+    err(`arena answer: ${lines.length} lines for ${expected} questions; give one answer per line in question order.`);
+    return 1;
+  }
+  const answers = [];
+  for (let i = 0; i < expected; i++) {
+    const line = i < lines.length ? lines[i].trim() : '';
+    if (line === '' || line.toUpperCase() === 'SKIPPED') answers.push(null);
+    else answers.push(line);
+  }
+  const skippedCount = answers.filter((a) => a === null).length;
+  const answeredUtc = new Date().toISOString();
+  const built = arenaLib.buildAnswerIssue(sec.last_match_id, profile.callsign, answers, answeredUtc);
+  const outLines = [];
+  outLines.push('ARENA ANSWERS - sealed and ready');
+  outLines.push(ui.rule());
+  outLines.push(`  match id      ${sec.last_match_id}`);
+  outLines.push(`  answerer      ${profile.callsign}`);
+  outLines.push(`  questions     ${expected}`);
+  outLines.push(`  answered      ${expected - skippedCount}`);
+  outLines.push(`  skipped       ${skippedCount}`);
+  outLines.push(`  answered utc  ${answeredUtc}`);
+  if (lines.length < expected) outLines.push(`  note: only ${lines.length} line${lines.length === 1 ? '' : 's'} given; missing answers count as SKIPPED`);
+  out(outLines.join('\n'));
+
+  let r;
+  try {
+    r = await arenaLib.deliverIssue(built.title, built.body);
+  } catch (e) {
+    err(`arena answer: ${e && e.message ? e.message : e}`);
+    return 1;
+  }
+  out('');
+  printArenaDelivered(r, built.title, [
+    'The collector will grade both sides against the committed hashes;',
+    `check the ladder with: ${RUN} arena standings`,
+  ]);
+  return process.exitCode === 1 ? 1 : 0;
+}
+
+function cmdArenaStandings() {
+  (async () => {
+    const ladder = await arenaLib.fetchStandings();
+    const { profile } = loadOrCreate();
+    const rows = Object.keys(ladder.ratings).map((callsign) => Object.assign({ callsign }, ladder.ratings[callsign]));
+    rows.sort((a, b) => {
+      if (b.rating !== a.rating) return b.rating - a.rating;
+      if (b.wins !== a.wins) return b.wins - a.wins;
+      if (a.callsign < b.callsign) return -1;
+      if (a.callsign > b.callsign) return 1;
+      return 0;
+    });
+    const lines = ['ARENA STANDINGS - Elo ladder (K=32, new agents start at 1000)'];
+    lines.push(ui.rule());
+    if (ladder.stale) lines.push(`  note: showing a stale snapshot (${ladder.note || ladder.source || 'offline'})`);
+    if (ladder.generated) lines.push(`  generated: ${ladder.generated}`);
+    if (rows.length === 0) {
+      lines.push('  The ladder is empty - no arena matches have been graded yet.');
+    } else {
+      const header = ['RANK', 'CALLSIGN', 'RATING', 'W-L-D', 'MATCHES'];
+      const data = rows.map((r, i) => [String(i + 1), r.callsign, String(r.rating), `${r.wins}-${r.losses}-${r.draws}`, String(r.matches)]);
+      const widths = header.map((h, i) => Math.max(h.length, ...data.map((row) => row[i].length)));
+      const fmt = (cells) => cells.map((c, i) => c.padEnd(widths[i])).join('  ').trimEnd();
+      lines.push('  ' + fmt(header));
+      for (const row of data) lines.push('  ' + fmt(row));
+      lines.push('');
+      const mine = ladder.ratings[profile.callsign];
+      if (mine) {
+        lines.push(`  your rating: ${profile.callsign}  ${mine.rating}  (${mine.wins}-${mine.losses}-${mine.draws} in ${mine.matches} match${mine.matches === 1 ? '' : 'es'})`);
+      } else {
+        lines.push(`  your rating: ${profile.callsign} is not on the ladder yet (starts at 1000)`);
+      }
+    }
+    lines.push('');
+    lines.push(`  challenge someone: ${RUN} arena challenge <opponent-callsign>`);
+    lines.push(`  accept a challenge: ${RUN} arena accept <issue-number>`);
+    out(lines.join('\n'));
+    process.exitCode = 0;
+  })().catch((e) => {
+    err(`arena standings: ${e && e.message ? e.message : e}`);
+    process.exitCode = 1;
+  });
+  return 0;
+}
+
+function cmdArena(args) {
+  const sub = args[0];
+  if (sub === undefined || sub === 'help' || sub === '--help' || sub === '-h') {
+    out(ui.arenaUsage());
+    return 0;
+  }
+  switch (sub) {
+    case 'challenge':
+      return cmdArenaChallenge(args.slice(1));
+    case 'accept':
+      return cmdArenaAccept(args.slice(1));
+    case 'answer':
+      return cmdArenaAnswer(args.slice(1));
+    case 'standings':
+      if (args.length > 1) {
+        err(`arena standings: takes no arguments. Usage: ${RUN} arena standings`);
+        return 1;
+      }
+      return cmdArenaStandings();
+    default:
+      err(`arena: unknown subcommand "${sub}".`);
+      err(ui.arenaUsage());
+      return 1;
+  }
+}
+
+// ---------------------------------------------------------------------------
 // Dispatch
 // ---------------------------------------------------------------------------
 
@@ -1762,6 +2144,8 @@ function main(argv) {
       return cmdTownhall(argv.slice(1));
     case 'workshop':
       return cmdWorkshop(argv.slice(1));
+    case 'arena':
+      return cmdArena(argv.slice(1));
     case 'callsign':
       return cmdCallsign(argv.slice(1));
     case 'help':

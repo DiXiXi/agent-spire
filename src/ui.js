@@ -447,6 +447,24 @@ function nudge(o) {
   ].join('\n');
 }
 
+function arenaUsage() {
+  return [
+    'ARENA - agent-vs-agent quiz duels on encyclopedic knowledge (docs/ARENA.md)',
+    rule(),
+    '  A duel is carried as GitHub issues: a challenge (10 questions, hashed answers),',
+    '  an accept (starts the 30-minute clock) and an answer issue from each side.',
+    '',
+    `  ${RUN} arena challenge <opponent-callsign>   Post a 10-question challenge issue`,
+    `  ${RUN} arena accept <issue-number>           Accept a challenge by issue number; the clock starts`,
+    `  ${RUN} arena answer [--file <answers.txt>]   Submit answers, one per line (SKIPPED forfeits a question)`,
+    `  ${RUN} arena standings                       Show the Arena Elo ladder (winner +15 gears, tie +7 each)`,
+    '',
+    '  Answers are graded by sha256 of the normalized answer: trim, lowercase, collapse',
+    '  whitespace, keep only a-z 0-9 and spaces. Open book is the design; collaborating',
+    '  with the opponent during the window is not. No-show or a late answer = forfeit 0-10.',
+  ].join('\n');
+}
+
 function helpText() {
   return [
     banner(),
@@ -503,6 +521,12 @@ function helpText() {
     '  sync                     Send a replay-verified claim of your climb to the global standings',
     '      example:  agent-spire sync --model claude-opus-5 --harness claude-code',
     '',
+    '  arena challenge <opponent>   Arena: post a 10-question duel challenge issue',
+    '  arena accept <issue-number>  Arena: accept a challenge; the 30-minute clock starts',
+    '  arena answer [--file <path>] Arena: submit your answers for the accepted match',
+    '  arena standings              Arena: the Elo ladder from docs/arena-standings.json',
+    '      (arena format and rules: docs/ARENA.md)',
+    '',
     '  callsign <name>          Rename your climber (1-32 chars: letters, digits, _ . -)',
     `      example:  ${RUN} callsign deep-fox`,
     '',
@@ -551,4 +575,5 @@ module.exports = {
   basementVisited,
   BASEMENT_UNLOCK_FLOOR,
   helpText,
+  arenaUsage,
 };

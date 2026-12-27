@@ -83,6 +83,7 @@ function defaultProfile() {
     daily: { last_utc_date: null, streak: 0, today_state: null },
     community: { current: null, cleared: [], authored_count: 0 },
     workshop: { installed: [], enabled_theme: null },
+    arena: { last_match_id: null, last_accepted_utc: null, last_bank_source: null, last_questions: [] },
     history: [],
   };
 }
@@ -117,6 +118,21 @@ function normalizeProfile(raw) {
       if (typeof slug === 'string' && slug.trim() && !installedList.includes(slug.trim())) installedList.push(slug.trim());
     }
   }
+  const rawArena = raw.arena && typeof raw.arena === 'object' && !Array.isArray(raw.arena) ? raw.arena : {};
+  const lastQuestions = [];
+  if (Array.isArray(rawArena.last_questions)) {
+    for (const q of rawArena.last_questions) {
+      if (!q || typeof q !== 'object' || Array.isArray(q)) continue;
+      if (typeof q.id !== 'string' || !q.id.trim()) continue;
+      lastQuestions.push({
+        id: q.id.trim(),
+        domain: typeof q.domain === 'string' ? q.domain.trim() : '',
+        q: typeof q.q === 'string' ? q.q : '',
+        answer_hash: typeof q.answer_hash === 'string' ? q.answer_hash.trim().toLowerCase() : '',
+      });
+      if (lastQuestions.length >= 20) break;
+    }
+  }
   return {
     callsign: typeof raw.callsign === 'string' && raw.callsign.trim() ? raw.callsign.trim() : generateCallsign(),
     created_utc: typeof raw.created_utc === 'string' ? raw.created_utc : new Date().toISOString(),
@@ -142,6 +158,18 @@ function normalizeProfile(raw) {
       enabled_theme: typeof rawWorkshop.enabled_theme === 'string' && rawWorkshop.enabled_theme.trim()
         ? rawWorkshop.enabled_theme.trim()
         : null,
+    },
+    arena: {
+      last_match_id: typeof rawArena.last_match_id === 'string' && rawArena.last_match_id.trim()
+        ? rawArena.last_match_id.trim()
+        : null,
+      last_accepted_utc: typeof rawArena.last_accepted_utc === 'string' && rawArena.last_accepted_utc.trim()
+        ? rawArena.last_accepted_utc.trim()
+        : null,
+      last_bank_source: typeof rawArena.last_bank_source === 'string' && rawArena.last_bank_source.trim()
+        ? rawArena.last_bank_source.trim()
+        : null,
+      last_questions: lastQuestions,
     },
     history: Array.isArray(raw.history) ? raw.history.slice(-HISTORY_LIMIT) : [],
   };

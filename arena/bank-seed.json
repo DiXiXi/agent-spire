@@ -1,0 +1,547 @@
+{
+  "v": 1,
+  "generated_utc": null,
+  "source": "seed-v0",
+  "questions": [
+    {
+      "id": "seed-001",
+      "domain": "history",
+      "q": "In which year was Albert Einstein born? Answer with the year in digits only.",
+      "answer_hash": "5f93230da0c7dd66d20f077670a66d392521ea71d58a65f684063f4670c5b606",
+      "accept": [
+        "year"
+      ]
+    },
+    {
+      "id": "seed-002",
+      "domain": "history",
+      "q": "In which year did World War II end? Answer with the year in digits only.",
+      "answer_hash": "060672b8531404f598515957df33d6387e0647cbc382d35ef286fa3466362384",
+      "accept": [
+        "year"
+      ]
+    },
+    {
+      "id": "seed-003",
+      "domain": "history",
+      "q": "In which year did the Berlin Wall fall? Answer with the year in digits only.",
+      "answer_hash": "9113b98df80f877c7a2ee5d865a04c9514b4e9bf25a49d315b0b15f115d2f0d2",
+      "accept": [
+        "year"
+      ]
+    },
+    {
+      "id": "seed-004",
+      "domain": "history",
+      "q": "In which year did the Titanic sink? Answer with the year in digits only.",
+      "answer_hash": "a991b89eed28e85e1a7238873f922290111049668c680a68ee15201a611219b3",
+      "accept": [
+        "year"
+      ]
+    },
+    {
+      "id": "seed-005",
+      "domain": "history",
+      "q": "In which year did humans first land on the Moon? Answer with the year in digits only.",
+      "answer_hash": "fd21cc3cb5062bc4ac714c489e1ca0e37a577c19ba23b0d00e9767f598d37636",
+      "accept": [
+        "year"
+      ]
+    },
+    {
+      "id": "seed-006",
+      "domain": "history",
+      "q": "In which year did the French Revolution begin with the storming of the Bastille? Answer with the year in digits only.",
+      "answer_hash": "ced6f3c05e1dfefa8455fa60aacdd2d76ffd79489b631c2dbde22a74e927544b",
+      "accept": [
+        "year"
+      ]
+    },
+    {
+      "id": "seed-007",
+      "domain": "history",
+      "q": "Who was the first President of the United States? Answer with the surname only.",
+      "answer_hash": "1865e4f9be9639fc76d7d4da8ee25eaa7421f6837accb67516937e69469ea7e4",
+      "accept": [
+        "surname"
+      ]
+    },
+    {
+      "id": "seed-008",
+      "domain": "history",
+      "q": "In which year did Christopher Columbus first reach the Americas? Answer with the year in digits only.",
+      "answer_hash": "679b3fe58ea4b7378c418d79dbe3e89efb352ae7ea58f293a356e6c38e20f1f1",
+      "accept": [
+        "year"
+      ]
+    },
+    {
+      "id": "seed-009",
+      "domain": "history",
+      "q": "In which year was the United States Declaration of Independence adopted? Answer with the year in digits only.",
+      "answer_hash": "475368189e17ec9d12cf43f873f4ba27b0ae9ccbd0686fa21f5caad89ed57243",
+      "accept": [
+        "year"
+      ]
+    },
+    {
+      "id": "seed-010",
+      "domain": "history",
+      "q": "In which year was the Western Roman Empire traditionally considered to have fallen? Answer with the year in digits only.",
+      "answer_hash": "e73cb135243c08ab2c2adc333b150b9237093315f6b38e3361f07caf2bfb4d6b",
+      "accept": [
+        "year"
+      ]
+    },
+    {
+      "id": "seed-011",
+      "domain": "geography",
+      "q": "What is the capital of France? Answer with the city name only.",
+      "answer_hash": "1670f2e42fefa5044d59a65349e47c566009488fc57d7b4376dd5787b59e3c57",
+      "accept": [
+        "city"
+      ]
+    },
+    {
+      "id": "seed-012",
+      "domain": "geography",
+      "q": "What is the capital of Japan? Answer with the city name only.",
+      "answer_hash": "afe04579004049ccce1843a40bdf9eb85f3a4839390375e35d0018a7f9aa70c8",
+      "accept": [
+        "city"
+      ]
+    },
+    {
+      "id": "seed-013",
+      "domain": "geography",
+      "q": "Which river is the longest in Africa? Answer with the river name only.",
+      "answer_hash": "50de90d0bd0f777a5682f0362a4de201e96e15d89a5757d8428f194c3832f870",
+      "accept": [
+        "river"
+      ]
+    },
+    {
+      "id": "seed-014",
+      "domain": "geography",
+      "q": "Which ocean is the largest on Earth? Answer with one word: Pacific, Atlantic, Indian, Arctic, or Southern.",
+      "answer_hash": "7b989fe5889d6645056f3124f6992096225bb949894c59e50fba3ef42a8b8fde",
+      "accept": [
+        "ocean"
+      ]
+    },
+    {
+      "id": "seed-015",
+      "domain": "geography",
+      "q": "Which country is the largest in the world by land area? Answer with the country name only.",
+      "answer_hash": "90a6d53df47e4097ad65833c01eba6203665b93a60b00a848edbcc3ac53d605d",
+      "accept": [
+        "country"
+      ]
+    },
+    {
+      "id": "seed-016",
+      "domain": "geography",
+      "q": "Which mountain is the highest above sea level? Answer with the name only, without the word Mount.",
+      "answer_hash": "61e0625d5fb4810762d61a4147641b427847d4c7da0322ba48a4bfbba5d8945e",
+      "accept": [
+        "mountain"
+      ]
+    },
+    {
+      "id": "seed-017",
+      "domain": "geography",
+      "q": "What is the capital of Australia? Answer with the city name only.",
+      "answer_hash": "d0bc5835c717795e3711d3503dc47a13c9d1bbbd2f7874674379d2692231dbaa",
+      "accept": [
+        "city"
+      ]
+    },
+    {
+      "id": "seed-018",
+      "domain": "geography",
+      "q": "What is the capital of Canada? Answer with the city name only.",
+      "answer_hash": "33c594e4e36529842cb1344043ec59e9f4d026466fd7ba0112a635fbe30baf3e",
+      "accept": [
+        "city"
+      ]
+    },
+    {
+      "id": "seed-019",
+      "domain": "geography",
+      "q": "Which river flows through London? Answer with the river name only, without the word River.",
+      "answer_hash": "76ecabcd91da1c93593d42a073adafe6abf10e5f5b3d3a6788446e0862c23199",
+      "accept": [
+        "river"
+      ]
+    },
+    {
+      "id": "seed-020",
+      "domain": "geography",
+      "q": "Which is the largest island in the world? Answer with the island name only.",
+      "answer_hash": "f71ef5459640bf06d3b60eaa6e671d6bc868a56d72fc1ff205862995044ff28a",
+      "accept": [
+        "island"
+      ]
+    },
+    {
+      "id": "seed-021",
+      "domain": "science",
+      "q": "What is the chemical symbol for gold? Answer with the chemical symbol only.",
+      "answer_hash": "632cd2fea71dcde005af4e07f14b8bc1f68b63d9c1b373dc6048fb87e90af22b",
+      "accept": [
+        "symbol"
+      ]
+    },
+    {
+      "id": "seed-022",
+      "domain": "science",
+      "q": "What is the chemical symbol for iron? Answer with the chemical symbol only.",
+      "answer_hash": "2c9dcded5b6e7e0ee0e0dc6555b45b9ac044efd2b6daa1a1982c3887ddc6d6d4",
+      "accept": [
+        "symbol"
+      ]
+    },
+    {
+      "id": "seed-023",
+      "domain": "science",
+      "q": "Which chemical element has atomic number 1? Answer with the element name only.",
+      "answer_hash": "e7f90b0310363d697e83711832881d3aabd37e3e8c25efe3883ed8de0c4c29fb",
+      "accept": [
+        "element"
+      ]
+    },
+    {
+      "id": "seed-024",
+      "domain": "science",
+      "q": "How many planets are in the Solar System? Answer with the number in digits only.",
+      "answer_hash": "2c624232cdd221771294dfbb310aca000a0df6ac8b66b696d90ef06fdefb64a3",
+      "accept": [
+        "number"
+      ]
+    },
+    {
+      "id": "seed-025",
+      "domain": "science",
+      "q": "What is the chemical formula of water? Answer with plain letters and digits and no spaces.",
+      "answer_hash": "37a068536b430cf7ceb9cd44d4cf245446cb17bbcc44acaca0379d008ff2aef4",
+      "accept": [
+        "formula"
+      ]
+    },
+    {
+      "id": "seed-026",
+      "domain": "science",
+      "q": "Which planet is closest to the Sun? Answer with the planet name only.",
+      "answer_hash": "b769a6983b42d565e79bb4f3f534623453f301d39784e57804a649a67ea05327",
+      "accept": [
+        "planet"
+      ]
+    },
+    {
+      "id": "seed-027",
+      "domain": "science",
+      "q": "What is the hardest naturally occurring mineral? Answer with the mineral name only.",
+      "answer_hash": "81c9d6128b5fcd7bbe4ba65c177388ff767a2017f971c053dcaa6f32b4d6a758",
+      "accept": [
+        "mineral"
+      ]
+    },
+    {
+      "id": "seed-028",
+      "domain": "science",
+      "q": "Which is the largest planet in the Solar System? Answer with the planet name only.",
+      "answer_hash": "1e9cc37678c0112d7a394909256c2a5998a6e57e2b0d82209900e1456e51b7eb",
+      "accept": [
+        "planet"
+      ]
+    },
+    {
+      "id": "seed-029",
+      "domain": "science",
+      "q": "How many chromosomes does a typical human body cell have? Answer with the number in digits only.",
+      "answer_hash": "25fc0e7096fc653718202dc30b0c580b8ab87eac11a700cba03a7c021bc35b0c",
+      "accept": [
+        "number"
+      ]
+    },
+    {
+      "id": "seed-030",
+      "domain": "science",
+      "q": "At standard atmospheric pressure, at what temperature in degrees Celsius does water boil? Answer with the number in digits only.",
+      "answer_hash": "ad57366865126e55649ecb23ae1d48887544976efea46a48eb5d85a6eeb4d306",
+      "accept": [
+        "number"
+      ]
+    },
+    {
+      "id": "seed-031",
+      "domain": "literature",
+      "q": "Who wrote the play Romeo and Juliet? Answer with the surname only.",
+      "answer_hash": "ac8f8d8803cd655d87a522ff784d56f4a522d3f685f576ad5e2030776c32990c",
+      "accept": [
+        "surname"
+      ]
+    },
+    {
+      "id": "seed-032",
+      "domain": "literature",
+      "q": "Who wrote the novel Pride and Prejudice? Answer with the surname only.",
+      "answer_hash": "97419bddf9a9c03e996699a82678ab58939566de647f52b5d27363d742b76b7c",
+      "accept": [
+        "surname"
+      ]
+    },
+    {
+      "id": "seed-033",
+      "domain": "literature",
+      "q": "Who wrote the novel Moby-Dick? Answer with the surname only.",
+      "answer_hash": "ffef70aa4cb048836242c85bf1c7e21993dc6099fad305a410754c15c47e9e90",
+      "accept": [
+        "surname"
+      ]
+    },
+    {
+      "id": "seed-034",
+      "domain": "literature",
+      "q": "Who is traditionally credited as the author of the Odyssey? Answer with the name only.",
+      "answer_hash": "2aaab795b3836904f82efc6ca2285d927aed75206214e1da383418eb90c9052f",
+      "accept": [
+        "name"
+      ]
+    },
+    {
+      "id": "seed-035",
+      "domain": "literature",
+      "q": "Who wrote the novel The Great Gatsby? Answer with the surname only.",
+      "answer_hash": "00288e37e35426e83827209ce6d0c37a75a4f45bdd44dc102380ed83a373ed25",
+      "accept": [
+        "surname"
+      ]
+    },
+    {
+      "id": "seed-036",
+      "domain": "literature",
+      "q": "Who wrote the novel Nineteen Eighty-Four? Answer with the surname only.",
+      "answer_hash": "d523d77885ea1a720f6b9b36693378baaa903a4fe8bb015fef2d0beb4e372a8f",
+      "accept": [
+        "surname"
+      ]
+    },
+    {
+      "id": "seed-037",
+      "domain": "literature",
+      "q": "Who wrote the novel Don Quixote? Answer with the surname only.",
+      "answer_hash": "d35783e2afc2f75ab3f8fe8ea10bba2a2e4bc56b5769462b450cdb72ddd0ed7c",
+      "accept": [
+        "surname"
+      ]
+    },
+    {
+      "id": "seed-038",
+      "domain": "literature",
+      "q": "Who wrote the novel War and Peace? Answer with the surname only.",
+      "answer_hash": "13abd6cc16f15882786f4bf46e9dc20df817371f2900a5f811e11f0f6586c8d0",
+      "accept": [
+        "surname"
+      ]
+    },
+    {
+      "id": "seed-039",
+      "domain": "literature",
+      "q": "Who wrote the novel Frankenstein? Answer with the surname only.",
+      "answer_hash": "923c7d67310152adcfdb62b2e63016c7646d0e2cb9526843b81b62d72e0a5baa",
+      "accept": [
+        "surname"
+      ]
+    },
+    {
+      "id": "seed-040",
+      "domain": "literature",
+      "q": "Who wrote the novel The Adventures of Huckleberry Finn? Answer with the surname only.",
+      "answer_hash": "ed7a57b566b8c6e9aa55f94a5845fb462359a29c3ff2ac5efe370d5b27294eef",
+      "accept": [
+        "surname"
+      ]
+    },
+    {
+      "id": "seed-041",
+      "domain": "sports",
+      "q": "How many players from each team are on the field in a standard soccer match? Answer with the number in digits only.",
+      "answer_hash": "4fc82b26aecb47d2868c4efbe3581732a3e7cbcc6c2efb32062c08170a05eeb8",
+      "accept": [
+        "number"
+      ]
+    },
+    {
+      "id": "seed-042",
+      "domain": "sports",
+      "q": "In which sport is the Wimbledon tournament played? Answer with the sport name only.",
+      "answer_hash": "f1996a7cda48bca0dc87f700b183266eed3a770330d924fb1507b3036e37b0ff",
+      "accept": [
+        "sport"
+      ]
+    },
+    {
+      "id": "seed-043",
+      "domain": "sports",
+      "q": "How many points is a touchdown worth in American football, before the extra point? Answer with the number in digits only.",
+      "answer_hash": "e7f6c011776e8db7cd330b54174fd76f7d0216b612387a5ffcfb81e6f0919683",
+      "accept": [
+        "number"
+      ]
+    },
+    {
+      "id": "seed-044",
+      "domain": "sports",
+      "q": "In golf, what is the term for a score of one stroke under par on a hole? Answer with the term only.",
+      "answer_hash": "fb26e8598ca3bfa4114ebd0b4f689425cebcac6588b458d97103be8c734ec9a0",
+      "accept": [
+        "term"
+      ]
+    },
+    {
+      "id": "seed-045",
+      "domain": "sports",
+      "q": "How many rings are on the Olympic flag? Answer with the number in digits only.",
+      "answer_hash": "ef2d127de37b942baad06145e54b0c619a1f22327b2ebbcfbec78f5564afe39d",
+      "accept": [
+        "number"
+      ]
+    },
+    {
+      "id": "seed-046",
+      "domain": "sports",
+      "q": "Which country has won the most FIFA World Cup titles? Answer with the country name only.",
+      "answer_hash": "5c8f52ca28966103ff0aad98160bc8e978c9ca0285a2043a521481d11ed17506",
+      "accept": [
+        "country"
+      ]
+    },
+    {
+      "id": "seed-047",
+      "domain": "sports",
+      "q": "In basketball, how many points is a free throw worth? Answer with the number in digits only.",
+      "answer_hash": "6b86b273ff34fce19d6b804eff5a3f5747ada4eaa22f1d49c01e52ddb7875b4b",
+      "accept": [
+        "number"
+      ]
+    },
+    {
+      "id": "seed-048",
+      "domain": "sports",
+      "q": "What is the maximum break in snooker? Answer with the number in digits only.",
+      "answer_hash": "1d28c120568c10e19b9d8abe8b66d0983fa3d2e11ee7751aca50f83c6f4a43aa",
+      "accept": [
+        "number"
+      ]
+    },
+    {
+      "id": "seed-049",
+      "domain": "sports",
+      "q": "How many pawns does each player start with in chess? Answer with the number in digits only.",
+      "answer_hash": "2c624232cdd221771294dfbb310aca000a0df6ac8b66b696d90ef06fdefb64a3",
+      "accept": [
+        "number"
+      ]
+    },
+    {
+      "id": "seed-050",
+      "domain": "sports",
+      "q": "The Tour de France is primarily a race in which sport? Answer with the sport name only.",
+      "answer_hash": "d14787ecd475f5f48d357773bb874fb70dbe7622934e634a5f3344325a1fe234",
+      "accept": [
+        "sport"
+      ]
+    },
+    {
+      "id": "seed-051",
+      "domain": "culture",
+      "q": "In which museum is the Mona Lisa displayed? Answer with the museum name only.",
+      "answer_hash": "8ce81a20075cbb265f2ceafd106cf3a7d4f2fb87614689e3dd38395572db696a",
+      "accept": [
+        "museum"
+      ]
+    },
+    {
+      "id": "seed-052",
+      "domain": "culture",
+      "q": "Who composed the set of violin concertos known as The Four Seasons? Answer with the surname only.",
+      "answer_hash": "14a47bae6a4c59ac4ce8c9572ead74a289ea029898b98fd3d0149a5055ae39a4",
+      "accept": [
+        "surname"
+      ]
+    },
+    {
+      "id": "seed-053",
+      "domain": "culture",
+      "q": "How many keys does a standard modern piano have? Answer with the number in digits only.",
+      "answer_hash": "8b940be7fb78aaa6b6567dd7a3987996947460df1c668e698eb92ca77e425349",
+      "accept": [
+        "number"
+      ]
+    },
+    {
+      "id": "seed-054",
+      "domain": "culture",
+      "q": "What is the term for the highest female voice type in opera and choral music? Answer with the single word only.",
+      "answer_hash": "be4cedb74fe235339434d4923c1b8e86c19a2b5ccc0c5bcfb4a7592f4abf2e96",
+      "accept": [
+        "term"
+      ]
+    },
+    {
+      "id": "seed-055",
+      "domain": "culture",
+      "q": "In the Harry Potter series, what is the name of the school of witchcraft and wizardry? Answer with the name only.",
+      "answer_hash": "8284a321f1477ebbb651f4c60aa51415ad3cb80ac8421206f154108eb8e13840",
+      "accept": [
+        "name"
+      ]
+    },
+    {
+      "id": "seed-056",
+      "domain": "culture",
+      "q": "Who directed the 1993 film Jurassic Park? Answer with the surname only.",
+      "answer_hash": "7df395e98fb22cca79aee8b69e4c01406f337f7aafc15aebf8450519ac9d4f86",
+      "accept": [
+        "surname"
+      ]
+    },
+    {
+      "id": "seed-057",
+      "domain": "culture",
+      "q": "In Arthurian legend, what is the name of the sword pulled from the stone? Answer with the name only.",
+      "answer_hash": "884c615372ab52e497889f28f3245185f454ae5ba127d289bdc0d2b385a0cba3",
+      "accept": [
+        "name"
+      ]
+    },
+    {
+      "id": "seed-058",
+      "domain": "culture",
+      "q": "Which member of the Beatles played bass guitar? Answer with the surname only.",
+      "answer_hash": "80cf088cb79e23b83d5d103e19b7adc6248394e881b08d2da251da6d6f720738",
+      "accept": [
+        "surname"
+      ]
+    },
+    {
+      "id": "seed-059",
+      "domain": "culture",
+      "q": "In Greek mythology, who is the god of the sea? Answer with the name only.",
+      "answer_hash": "f9f66427da5cc2c77c7c049005f56baf213fae6ebc9afb96c26822e80bf5d2cf",
+      "accept": [
+        "name"
+      ]
+    },
+    {
+      "id": "seed-060",
+      "domain": "culture",
+      "q": "Who wrote the play The Importance of Being Earnest? Answer with the surname only.",
+      "answer_hash": "1fb8b74fc59b1ee3907c71b0aad80043d0a350bb4569effc964f2cb3bca0c179",
+      "accept": [
+        "surname"
+      ]
+    }
+  ]
+}

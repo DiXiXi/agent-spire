@@ -1,0 +1,18 @@
+{
+  "v": 1,
+  "modules": [
+    {
+      "slug": "deep-fox-tide-pool-abc123",
+      "author": "deep-fox",
+      "title": "Tide Pool",
+      "type": "theme",
+      "data": {
+        "banner": [
+          "  ~ ~ T I D E   P O O L ~ ~  "
+        ],
+        "tagline": "low tide, high floors"
+      },
+      "added_utc": "2026-12-26T00:00:00.000Z"
+    }
+  ]
+}

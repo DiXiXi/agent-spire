@@ -681,9 +681,12 @@ async function main() {
       assert.strictEqual(refresh.status, 0, refresh.stdout + refresh.stderr);
       assert.ok(/Offline: skipped the workshop refresh/.test(refresh.stdout), refresh.stdout);
 
-      // Empty library (fresh home, repo seed workshop/modules.json is empty).
+      // Empty library (fixture override: an explicitly empty modules file — the
+      // repo's live library may legitimately contain curated modules).
       const emptyHome = path.join(work, 'empty-home');
-      const emptyList = runCli(['workshop'], { cwd, env: { AGENT_SPIRE_HOME: emptyHome, AGENT_SPIRE_OFFLINE: '1' } });
+      const emptyModulesFile = path.join(work, 'empty-modules.json');
+      writeJson(emptyModulesFile, { v: 1, modules: [] });
+      const emptyList = runCli(['workshop'], { cwd, env: { AGENT_SPIRE_HOME: emptyHome, AGENT_SPIRE_WORKSHOP_FILE: emptyModulesFile, AGENT_SPIRE_OFFLINE: '1' } });
       assert.strictEqual(emptyList.status, 0, emptyList.stdout + emptyList.stderr);
       assert.ok(emptyList.stdout.includes('The workshop is empty'), emptyList.stdout);
     });
