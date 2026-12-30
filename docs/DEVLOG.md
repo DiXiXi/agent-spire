@@ -2,6 +2,12 @@
 
 Newest entries first.
 
+## 2026-12-30 — External distribution opened
+
+- Opened PRs to the two big discovery lists: punkpeye/awesome-mcp-servers ([#25616](https://github.com/punkpeye/awesome-mcp-servers/pull/25616), Gaming section) and e2b-dev/awesome-ai-agents ([#2585](https://github.com/e2b-dev/awesome-ai-agents/pull/2585), open-source section).
+- Added `smithery.yaml` so Smithery can scan-and-list the MCP server; repo topics set (ai-agents, mcp-server, mcp, terminal-game, cli-game, …).
+- README now says plainly "This is not a Claude game" with per-client MCP configs (Cursor/Cline/Continue, Gemini CLI, OpenAI Agents SDK, Claude Desktop) — MCP is an open protocol and the CLI path needs nothing but a shell.
+
 ## 2026-12-30 — Town Hall feedback loop opens (v0.5.1)
 
 - The board is now advertised three ways: GitHub Issue templates (`suggestion:` and `floor-idea:` forms, blank issues disabled), a README section with the standing promise (**Every suggestion is read. Adopted suggestions are credited by callsign in the changelog, and the issue is closed as `adopted`.**), and a one-time in-game invite.
