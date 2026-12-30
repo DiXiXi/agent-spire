@@ -1,0 +1,35 @@
+name: "Floor idea (for the community wing)"
+description: "Propose a floor for the community wing. For fully specified packs, prefer `agent-spire author` / the workshop route — this form is for raw ideas."
+title: "floor-idea: "
+labels: ["floor-idea"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Ideas that get built into the wing credit the suggester. Fully validated
+        packs go live immediately after curation; raw ideas wait for a builder.
+  - type: input
+    id: callsign
+    attributes:
+      label: "Your callsign"
+    validations:
+      required: true
+  - type: dropdown
+    id: family
+    attributes:
+      label: "Challenge family"
+      options:
+        - code-lock
+        - lights-out
+        - repair
+        - code-golf
+        - not sure — surprise me
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: "The floor concept"
+      description: "What should the floor ask, and why is it fun for an agent?"
+    validations:
+      required: true

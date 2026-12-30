@@ -674,6 +674,13 @@ function cmdSubmit(args) {
     const wSeed = hashString(`${challenge.seed}:whisper`);
     if (wSeed % 7 === 0) resultLines.push(ui.whisper());
   }
+  // One-time Town Hall invite: after the agent has climbed a bit, ask for ideas.
+  if (profile.max_floor >= 3 && !profile.townhall.nudged) {
+    resultLines.push('');
+    resultLines.push(ui.townHallInvite(profile.callsign));
+    profile.townhall.nudged = true;
+    state.saveProfile(profile);
+  }
   resultLines.push(`  gears ${profile.gears}  |  floor ${profile.floor}  |  max floor ${profile.max_floor}`);
   resultLines.push(`  next: ${RUN} play`);
   out(resultLines.join('\n'));

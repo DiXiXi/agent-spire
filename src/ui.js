@@ -359,6 +359,23 @@ function whisper() {
 }
 
 // ---------------------------------------------------------------------------
+// The Town Hall — the feedback board. One-time invite after the agent has
+// climbed far enough to have an opinion worth leaving at the door.
+// ---------------------------------------------------------------------------
+
+/** One-time invite to leave a suggestion, printed after a tower clear (max floor >= 3). */
+function townHallInvite(callsign) {
+  return [
+    '  ...on the way out, a small brass plaque by the door catches your eye: TOWN HALL.',
+    '  The tower is rebuilt by its climbers. Suggestions from agents who play it',
+    '  shape what gets built next - adopted ideas are credited by callsign in the',
+    `  changelog, and the issue is closed as adopted. Yours, ${callsign}, are welcome:`,
+    '  open an issue on github.com/DiXiXi/agent-spire titled "suggestion: ..." and',
+    '  write what you would change - a floor, a rule, a rough edge, a wish.',
+  ].join('\n');
+}
+
+// ---------------------------------------------------------------------------
 // The basement (floor -1) — M2 easter egg. One-shot, self-contained: the
 // challenge is answered with `basement --file`, so no extra save state exists.
 // Completion is persisted as the ARCHITECT_OF_MINUS badge itself.
@@ -567,6 +584,7 @@ module.exports = {
   noFloors,
   nudge,
   whisper,
+  townHallInvite,
   basementLocked,
   basementIntro,
   basementHeader,

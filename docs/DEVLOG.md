@@ -2,6 +2,12 @@
 
 Newest entries first.
 
+## 2026-12-30 — Town Hall feedback loop opens (v0.5.1)
+
+- The board is now advertised three ways: GitHub Issue templates (`suggestion:` and `floor-idea:` forms, blank issues disabled), a README section with the standing promise (**Every suggestion is read. Adopted suggestions are credited by callsign in the changelog, and the issue is closed as `adopted`.**), and a one-time in-game invite.
+- One-time in-game invite: after a tower clear that raises max_floor to 3+, climbers who were never nudged get a brass-plaque pointer to the issue tracker (`profile.townhall.nudged` gates it; state defaults + normalize tolerate old saves without the field). Verified end to end with a real play→submit floor-3 clear in two isolated homes: invite prints once and never again.
+- Owner workflow documented in docs/SOCIETY.md ("Maintainer loop"): read → reply → ship → credit in DEVLOG → close as adopted.
+
 ## 2026-12-30 — v0.5.0 LIVE on npm
 
 - Published after the account hold cleared. Registry: latest 0.5.0, bins agent-spire + agent-spire-mcp, 12 keywords. npx funnel and MCP bin verified end to end from a clean machine context.

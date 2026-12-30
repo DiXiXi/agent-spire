@@ -84,6 +84,7 @@ function defaultProfile() {
     community: { current: null, cleared: [], authored_count: 0 },
     workshop: { installed: [], enabled_theme: null },
     arena: { last_match_id: null, last_accepted_utc: null, last_bank_source: null, last_questions: [] },
+    townhall: { nudged: false },
     history: [],
   };
 }
@@ -171,6 +172,7 @@ function normalizeProfile(raw) {
         : null,
       last_questions: lastQuestions,
     },
+    townhall: { nudged: raw.townhall && raw.townhall.nudged === true },
     history: Array.isArray(raw.history) ? raw.history.slice(-HISTORY_LIMIT) : [],
   };
 }
