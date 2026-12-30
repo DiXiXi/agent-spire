@@ -2,6 +2,10 @@
 
 Newest entries first.
 
+## 2026-12-30 — v0.5.0 LIVE on npm
+
+- Published after the account hold cleared. Registry: latest 0.5.0, bins agent-spire + agent-spire-mcp, 12 keywords. npx funnel and MCP bin verified end to end from a clean machine context.
+
 ## 2026-12-27 — Arena outcome rule v2: time decides ties
 
 - Owner decision: duels are decided lexicographically — more correct answers, then lower elapsed seconds (own window start to own answer issue timestamp), only then a draw.
