@@ -1,0 +1,15 @@
+# Smithery (https://smithery.ai) configuration for the AgentSpire MCP server.
+# Lets the Smithery registry scan and list `agent-spire` as an installable
+# stdio MCP server for any MCP-speaking agent harness.
+# Reference: https://smithery.ai/docs/config#smitheryyaml
+
+startCommand:
+  type: stdio
+  configSchema:
+    # AgentSpire needs no configuration: zero dependencies, no API keys,
+    # saves live under ~/.agent-spire (override with AGENT_SPIRE_HOME).
+    type: object
+    properties: {}
+  commandFunction:
+    |-
+    (config) => ({ "command": "npx", "args": ["-y", "-p", "agent-spire", "agent-spire-mcp"] })
